@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --panel: #131926;
+      --panel2: #1a2233;
+      --line: #232c3f;
+      --text: #e6eaf2;
+      --muted: #8b97ad;
+      --green: #22c55e;
+      --green-dim: #16653d;
+      --red: #ef4444;
+      --red-dim: #7f1d1d;
+      --amber: #f59e0b;
+      --blue: #3b82f6;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 0;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                   "Helvetica Neue", Arial, sans-serif;
+      font-size: 14px; line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 20px 16px 60px; }
+
+    /* ---------- header ---------- */
+    header {
+      display: flex; flex-wrap: wrap; gap: 16px;
+      align-items: center; justify-content: space-between;
+      padding-bottom: 16px; margin-bottom: 20px;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+    .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .header-right { display: flex; align-items: center; gap: 10px;
+                    flex-wrap: wrap; }
+
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 11px; border-radius: 999px; font-size: 12px;
+      font-weight: 600; background: var(--panel2); border: 1px solid var(--line);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .pill.open   .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .pill.closed .dot { background: var(--muted); }
+    .pill.late   .dot { background: var(--amber); }
+
+    button {
+      background: var(--blue); color: #fff; border: none;
+      padding: 9px 16px; border-radius: 8px; font-size: 13px;
+      font-weight: 600; cursor: pointer; font-family: inherit;
+    }
+    button:hover { filter: brightness(1.1); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button.ghost { background: var(--panel2); border: 1px solid var(--line); }
+
+    /* ---------- tiles ---------- */
+    .tiles {
+      display: grid; gap: 12px; margin-bottom: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    }
+    .tile {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: var(--radius); padding: 14px 16px;
+    }
+    .tile .label { color: var(--muted); font-size: 11px;
+                   text-transform: uppercase; letter-spacing: .06em; }
+    .tile .value { font-size: 22px; font-weight: 700; margin-top: 4px;
+                   font-variant-numeric: tabular-nums; }
+    .tile .note { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+    /* ---------- tabs ---------- */
+    .tabs { display: flex; gap: 4px; margin-bottom: 18px;
+            border-bottom: 1px solid var(--line); }
+    .tab {
+      padding: 9px 16px; cursor: pointer; font-size: 13px; font-weight: 600;
+      color: var(--muted); border-bottom: 2px solid transparent;
+    }
+    .tab.active { color: var(--text); border-bottom-color: var(--blue); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* ---------- signal cards ---------- */
+    .cards { display: grid; gap: 14px;
+             grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); }
+    .card {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: var(--radius); padding: 16px; position: relative;
+      border-left: 3px solid var(--line);
+    }
+    .card.strong-buy  { border-left-color: var(--green); }
+    .card.buy         { border-left-color: var(--green-dim); }
+    .card.strong-sell { border-left-color: var(--red); }
+    .card.sell        { border-left-color: var(--red-dim); }
+    .card.wait        { border-left-color: var(--amber); }
+    .card.avoid       { border-left-color: #374151; opacity: .72; }
+
+    .card-top { display: flex; justify-content: space-between;
+                align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+    .sym { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+    .nm { color: var(--muted); font-size: 11px; }
+    .price { text-align: right; font-variant-numeric: tabular-nums; }
+    .price .ltp { font-size: 16px; font-weight: 600; }
+    .chg.up { color: var(--green); } .chg.dn { color: var(--red); }
+    .chg { font-size: 12px; font-weight: 600; }
+
+    .badge {
+      display: inline-block; padding: 3px 9px; border-radius: 6px;
+      font-size: 11px; font-weight: 700; letter-spacing: .03em;
+    }
+    .badge.strong-buy  { background: var(--green); color: #04240f; }
+    .badge.buy         { background: var(--green-dim); color: #d1fae5; }
+    .badge.strong-sell { background: var(--red); color: #2b0505; }
+    .badge.sell        { background: var(--red-dim); color: #fee2e2; }
+    .badge.wait        { background: #78350f; color: #fef3c7; }
+    .badge.avoid       { background: #374151; color: #d1d5db; }
+
+    .scorebar { height: 5px; background: var(--panel2); border-radius: 3px;
+                overflow: hidden; margin: 10px 0 12px; }
+    .scorebar > i { display: block; height: 100%; border-radius: 3px; }
+
+    .levels { display: grid; grid-template-columns: repeat(3, 1fr);
+              gap: 8px; margin-bottom: 12px; }
+    .lv { background: var(--panel2); border-radius: 8px; padding: 8px 10px; }
+    .lv .k { color: var(--muted); font-size: 10px; text-transform: uppercase;
+             letter-spacing: .05em; }
+    .lv .v { font-size: 14px; font-weight: 700; margin-top: 2px;
+             font-variant-numeric: tabular-nums; }
+    .lv.t .v { color: var(--green); }
+    .lv.s .v { color: var(--red); }
+
+    .timing { display: flex; gap: 8px; margin-bottom: 12px; }
+    .tw { flex: 1; background: var(--panel2); border-radius: 8px;
+          padding: 8px 10px; }
+    .tw .k { color: var(--muted); font-size: 10px; text-transform: uppercase;
+             letter-spacing: .05em; }
+    .tw .v { font-size: 13px; font-weight: 700; margin-top: 2px;
+             font-variant-numeric: tabular-nums; }
+    .tw.now { border: 1px solid var(--green); }
+
+    .meta { display: flex; flex-wrap: wrap; gap: 6px 14px;
+            font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+    .meta b { color: var(--text); font-weight: 600; }
+
+    .reasons { font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+    .warns { margin-top: 8px; font-size: 11.5px; color: #fbbf24;
+             background: rgba(245,158,11,.09); border-radius: 7px;
+             padding: 7px 9px; }
+
+    .card-actions { display: flex; gap: 8px; margin-top: 12px; }
+    .card-actions button { flex: 1; padding: 7px; font-size: 12px; }
+
+    /* ---------- breakdown ---------- */
+    .breakdown { margin-top: 10px; display: none; }
+    .breakdown.open { display: block; }
+    .brow { display: flex; align-items: center; gap: 8px; font-size: 11px;
+            margin-bottom: 4px; }
+    .brow .bk { width: 82px; color: var(--muted); }
+    .brow .bbar { flex: 1; height: 5px; background: var(--panel2);
+                  border-radius: 3px; overflow: hidden; }
+    .brow .bbar > i { display: block; height: 100%; background: var(--blue); }
+    .brow .bv { width: 42px; text-align: right;
+                font-variant-numeric: tabular-nums; }
+
+    /* ---------- tables ---------- */
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th { text-align: left; color: var(--muted); font-weight: 600;
+         font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+         padding: 8px 10px; border-bottom: 1px solid var(--line); }
+    td { padding: 9px 10px; border-bottom: 1px solid var(--line);
+         font-variant-numeric: tabular-nums; }
+    tr:hover td { background: var(--panel); }
+    .pos { color: var(--green); } .neg { color: var(--red); }
+    .scroll { overflow-x: auto; background: var(--panel);
+              border: 1px solid var(--line); border-radius: var(--radius);
+              padding: 4px 8px; }
+
+    /* ---------- misc ---------- */
+    .loading { text-align: center; padding: 70px 20px; color: var(--muted); }
+    .spinner { width: 30px; height: 30px; border: 3px solid var(--line);
+               border-top-color: var(--blue); border-radius: 50%;
+               margin: 0 auto 14px; animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .empty { text-align: center; padding: 50px; color: var(--muted); }
+    .err { background: rgba(239,68,68,.1); border: 1px solid var(--red-dim);
+           color: #fca5a5; padding: 14px 16px; border-radius: var(--radius);
+           margin-bottom: 16px; font-size: 13px; }
+    .disclaimer { margin-top: 34px; padding: 14px 16px; font-size: 11.5px;
+                  color: var(--muted); background: var(--panel);
+                  border: 1px solid var(--line); border-radius: var(--radius);
+                  line-height: 1.7; }
+    .filters { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    .chip { padding: 5px 12px; border-radius: 999px; font-size: 12px;
+            background: var(--panel2); border: 1px solid var(--line);
+            cursor: pointer; font-weight: 600; color: var(--muted); }
+    .chip.active { background: var(--blue); border-color: var(--blue);
+                   color: #fff; }
+    .toast { position: fixed; bottom: 22px; left: 50%;
+             transform: translateX(-50%); background: var(--panel2);
+             border: 1px solid var(--line); padding: 11px 20px;
+             border-radius: 9px; font-size: 13px; z-index: 99;
+             box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+    @media (max-width: 640px) {
+      .cards { grid-template-columns: 1fr; }
+      h1 { font-size: 17px; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div>
+      <h1>📈 Trading Assistant</h1>
+      <div class="sub" id="subtitle">Loading…</div>
+    </div>
+    <div class="header-right">
+      <span class="pill" id="mktPill"><span class="dot"></span>
+        <span id="mktText">—</span></span>
+      <span class="pill" id="niftyPill">NIFTY —</span>
+      <button class="ghost" id="btnSheet" onclick="openSheet()">Sheet</button>
+      <button class="ghost" id="btnKiteConnect" onclick="connectKite()"
+              style="display:none">Kite login</button>
+      <button id="btnRefresh" onclick="load(true)">↻ Rescan</button>
+    </div>
+  </header>
+
+  <div id="errBox"></div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="tabs">
+    <div class="tab active" data-panel="signals" onclick="tab(this)">Signals</div>
+    <div class="tab" data-panel="paper" onclick="tab(this)">Paper trading</div>
+    <div class="tab" data-panel="backtest" onclick="tab(this)">Backtest</div>
+  </div>
+
+  <!-- ================= SIGNALS ================= -->
+  <div class="panel active" id="p-signals">
+    <div class="filters" id="filters">
+      <div class="chip active" data-f="ACTIONABLE" onclick="filter(this)">Actionable</div>
+      <div class="chip" data-f="ALL" onclick="filter(this)">All</div>
+      <div class="chip" data-f="BUY" onclick="filter(this)">Buy</div>
+      <div class="chip" data-f="SELL" onclick="filter(this)">Sell</div>
+      <div class="chip" data-f="WAIT" onclick="filter(this)">Wait</div>
+    </div>
+    <div id="cards" class="cards"></div>
+    <div class="loading" id="loading">
+      <div class="spinner"></div>
+      Scanning the market…<br>
+      <span style="font-size:12px">This takes 30–90 seconds on the first run.</span>
+    </div>
+  </div>
+
+  <!-- ================= PAPER ================= -->
+  <div class="panel" id="p-paper">
+    <div class="tiles" id="paperTiles"></div>
+    <h3 style="font-size:14px;margin:20px 0 10px">Open positions</h3>
+    <div class="scroll"><table id="openTbl"></table></div>
+    <h3 style="font-size:14px;margin:22px 0 10px">Recently closed</h3>
+    <div class="scroll"><table id="closedTbl"></table></div>
+  </div>
+
+  <!-- ================= BACKTEST ================= -->
+  <div class="panel" id="p-backtest">
+    <div style="background:var(--panel);border:1px solid var(--line);
+                border-radius:var(--radius);padding:16px;margin-bottom:18px">
+      <div style="font-size:13px;color:var(--muted);margin-bottom:12px">
+        Replays the last ~60 days of 5-minute candles and scores every bar
+        with the same engine the live scanner uses, with no visibility of
+        future bars. Entries fill at the next bar's open; when a bar
+        contains both target and stop, the loss is booked. Costs of
+        0.06% round trip are deducted.
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:12px;color:var(--muted)">Min score
+          <input id="btScore" type="number" value="70" min="50" max="95"
+                 style="width:65px;margin-left:6px;padding:6px;
+                        background:var(--panel2);border:1px solid var(--line);
+                        color:var(--text);border-radius:6px"></label>
+        <label style="font-size:12px;color:var(--muted)">Stocks
+          <input id="btLimit" type="number" value="10" min="1" max="30"
+                 style="width:65px;margin-left:6px;padding:6px;
+                        background:var(--panel2);border:1px solid var(--line);
+                        color:var(--text);border-radius:6px"></label>
+        <button onclick="runBt()" id="btnBt">Run backtest</button>
+      </div>
+    </div>
+    <div id="btResult"></div>
+  </div>
+
+  <div class="disclaimer" id="disclaimer">
+    <b>Read this.</b> This tool ranks technical setups computed from
+    historical price data. It does not predict the future, and no score
+    here is a probability of profit until you have validated it in the
+    Backtest tab and then forward-tested it on paper. Intraday data from
+    Yahoo Finance is delayed by roughly 15 minutes, so the levels shown
+    are indicative rather than executable. Every signal can be wrong,
+    including the high-scoring ones. This is not investment advice, and
+    the author of this tool is not a registered investment adviser.
+    Trade only with money you can afford to lose entirely, and use a
+    stop loss on every position.
+  </div>
+</div>
+
+<script>
+var STATE = { data: null, filter: 'ACTIONABLE', loading: false,
+              refreshTimer: null, refreshSeconds: 0 };
+
+// ---------------------------------------------------------------------
+// Load
+// ---------------------------------------------------------------------
+function load(force) {
+  if (STATE.loading) return;
+  STATE.loading = true;
+  document.getElementById('btnRefresh').disabled = true;
+  document.getElementById('loading').style.display = 'block';
+  document.getElementById('cards').innerHTML = '';
+  document.getElementById('errBox').innerHTML = '';
+
+  google.script.run
+    .withSuccessHandler(onData)
+    .withFailureHandler(onFail)
+    .api_getDashboard(!!force);
+}
+
+function onFail(err) {
+  STATE.loading = false;
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('btnRefresh').disabled = false;
+  document.getElementById('errBox').innerHTML =
+    '<div class="err"><b>Could not load.</b><br>' + esc(err.message || err) +
+    '</div>';
+}
+
+function onData(d) {
+  STATE.loading = false;
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('btnRefresh').disabled = false;
+
+  if (!d || !d.ok) {
+    onFail((d && d.error) || 'Unknown error');
+    return;
+  }
+  STATE.data = d;
+  scheduleAutoRefresh(d);
+
+  document.getElementById('subtitle').textContent =
+    d.generatedAt + ' IST · ' + d.providerNote +
+    (d.fromCache ? ' · cached' : '');
+
+  var kiteButton = document.getElementById('btnKiteConnect');
+  var kiteStatus = d.providerStatus || {};
+  kiteButton.style.display = kiteStatus.selected === 'KITE' &&
+    kiteStatus.loginRequired ? '' : 'none';
+
+  var ms = d.marketStatus || {};
+  var pill = document.getElementById('mktPill');
+  pill.className = 'pill ' + (ms.state === 'OPEN' ? 'open'
+                            : ms.state === 'LATE' ? 'late' : 'closed');
+  document.getElementById('mktText').textContent =
+    'Market ' + (ms.state || '—').replace('_', ' ') +
+    (ms.label ? ' · ' + ms.label : '');
+
+  var m = d.market || {};
+  document.getElementById('niftyPill').innerHTML = m.ok
+    ? ('NIFTY ' + fmt(m.ltp) + ' <span class="chg ' +
+       (m.changePct >= 0 ? 'up' : 'dn') + '">' +
+       (m.changePct >= 0 ? '+' : '') + m.changePct + '%</span> · ' +
+       esc(m.label))
+    : 'NIFTY unavailable';
+
+  renderTiles(d);
+  renderCards();
+  renderPaper(d.paper);
+  renderDisclaimer(d);
+
+  if (d.errors && d.errors.length) {
+    if (d.counts && d.counts.scored === 0 && d.counts.failed > 0) {
+      document.getElementById('errBox').innerHTML =
+        '<div class="err"><b>No stocks could be analysed.</b><br>' +
+        esc(d.errors.slice(0, 8).join(' | ')) +
+        '<br>Run Trading Assistant > Test data connection, and check that the Stocks sheet uses NSE trading symbols like TCS, INFY, RELIANCE.</div>';
+      return;
+    }
+    document.getElementById('errBox').innerHTML =
+      '<div class="err">' + d.counts.failed +
+      ' symbol(s) returned no data: ' + esc(d.errors.slice(0, 5).join(' · ')) +
+      '</div>';
+  }
+}
+
+function scheduleAutoRefresh(d) {
+  var seconds = Number(d.refreshEverySeconds) || 60;
+  if (STATE.refreshTimer && STATE.refreshSeconds === seconds) return;
+  if (STATE.refreshTimer) clearInterval(STATE.refreshTimer);
+  STATE.refreshSeconds = seconds;
+  STATE.refreshTimer = setInterval(function () {
+    if (STATE.data && STATE.data.marketStatus &&
+        STATE.data.marketStatus.state === 'OPEN') {
+      load(false);
+    }
+  }, seconds * 1000);
+}
+
+function connectKite() {
+  var button = document.getElementById('btnKiteConnect');
+  button.disabled = true;
+  google.script.run
+    .withSuccessHandler(function (url) {
+      window.top.location.href = url;
+    })
+    .withFailureHandler(function (err) {
+      button.disabled = false;
+      document.getElementById('errBox').innerHTML =
+        '<div class="err"><b>Could not start Kite login.</b><br>' +
+        esc(err.message || err) + '</div>';
+    })
+    .api_getKiteLoginUrl();
+}
+
+function renderDisclaimer(d) {
+  var status = d.providerStatus || {};
+  var text = status.live
+    ? '<b>Broker market data is enabled.</b> Prices refresh when this dashboard scans. ' +
+      esc(status.marketContextNote || 'Check the market context before trading.') +
+      ' This app does not place orders for you.'
+    : '<b>Delayed data mode.</b> Yahoo Finance intraday prices are not suitable for live order execution.';
+  text += ' A signal is not a recommendation or a guarantee. Confirm the price in your broker, ' +
+    'place a broker-side stop loss immediately, and do not treat paper-trade results as real execution.';
+  document.getElementById('disclaimer').innerHTML = text;
+}
+
+// ---------------------------------------------------------------------
+// Tiles
+// ---------------------------------------------------------------------
+function renderTiles(d) {
+  var s = d.summary, top = d.results[0];
+  var html = '';
+  html += tile('Buy signals', s.buys, 'score ≥ 65 long');
+  html += tile('Sell signals', s.sells, 'score ≥ 65 short');
+  html += tile('Watching', s.waits, 'setup not confirmed');
+  html += tile('Best score', top ? top.score + '/100' : '—',
+               top ? top.symbol + ' · ' + top.signal : 'nothing scored');
+  html += tile('Scanned', d.counts.scored + '/' + d.counts.requested,
+               'in ' + d.elapsedSec + 's');
+  document.getElementById('tiles').innerHTML = html;
+}
+
+function tile(label, value, note) {
+  return '<div class="tile"><div class="label">' + esc(label) +
+    '</div><div class="value">' + esc(String(value)) +
+    '</div><div class="note">' + esc(note || '') + '</div></div>';
+}
+
+// ---------------------------------------------------------------------
+// Signal cards
+// ---------------------------------------------------------------------
+function filter(el) {
+  var chips = document.querySelectorAll('#filters .chip');
+  for (var i = 0; i < chips.length; i++) chips[i].classList.remove('active');
+  el.classList.add('active');
+  STATE.filter = el.getAttribute('data-f');
+  renderCards();
+}
+
+function renderCards() {
+  if (!STATE.data) return;
+  var f = STATE.filter;
+  var list = STATE.data.results.filter(function (r) {
+    if (f === 'ALL') return true;
+    if (f === 'ACTIONABLE') return r.signal.indexOf('BUY') !== -1 ||
+                                   r.signal.indexOf('SELL') !== -1;
+    if (f === 'BUY')  return r.signal.indexOf('BUY') !== -1;
+    if (f === 'SELL') return r.signal.indexOf('SELL') !== -1;
+    if (f === 'WAIT') return r.signal === 'WAIT';
+    return true;
+  });
+
+  if (!list.length) {
+    if (STATE.data.counts &&
+        STATE.data.counts.scored === 0 &&
+        STATE.data.counts.failed > 0) {
+      document.getElementById('cards').innerHTML =
+        '<div class="empty">No stocks could be analysed.<br>' +
+        '<span style="font-size:12px">Check the diagnostic message above before trading.</span></div>';
+      return;
+    }
+    document.getElementById('cards').innerHTML =
+      '<div class="empty">No ' + f.toLowerCase() +
+      ' setups right now.<br><span style="font-size:12px">' +
+      'A flat market with nothing worth trading is a normal, and ' +
+      'profitable, outcome.</span></div>';
+    return;
+  }
+  document.getElementById('cards').innerHTML = list.map(card).join('');
+}
+
+function card(r) {
+  var up = r.changePct >= 0;
+  var barColor = r.score >= 75 ? 'var(--green)'
+               : r.score >= 65 ? '#16a34a'
+               : r.score >= 52 ? 'var(--amber)' : '#4b5563';
+
+  var h = '<div class="card ' + r.signalClass + '">';
+
+  h += '<div class="card-top"><div>' +
+       '<div class="sym">' + esc(r.symbol) +
+       ' <span class="badge ' + r.signalClass + '">' + esc(r.signal) +
+       '</span></div>' +
+       '<div class="nm">' + esc(r.name) + '</div></div>' +
+       '<div class="price"><div class="ltp">₹' + fmt(r.ltp) + '</div>' +
+       '<div class="chg ' + (up ? 'up' : 'dn') + '">' +
+       (up ? '+' : '') + (r.changePct == null ? '—' : r.changePct + '%') +
+       '</div></div></div>';
+
+  h += '<div style="display:flex;justify-content:space-between;' +
+       'font-size:11px;color:var(--muted)">' +
+       '<span>Score</span><span><b style="color:var(--text)">' +
+       r.score + '</b>/100</span></div>';
+  h += '<div class="scorebar"><i style="width:' + r.score +
+       '%;background:' + barColor + '"></i></div>';
+
+  if (r.signal !== 'AVOID') {
+    h += '<div class="levels">' +
+      lv('Entry', '₹' + fmt(r.entryLow) + '–' + fmt(r.entryHigh), '') +
+      lv('Target', '₹' + fmt(r.target), 't') +
+      lv('Stop loss', '₹' + fmt(r.stopLoss), 's') +
+      '</div>';
+
+    h += '<div class="timing">' +
+      '<div class="tw' + (r.entryNow ? ' now' : '') + '">' +
+      '<div class="k">Entry window</div><div class="v">' +
+      esc(r.entryWindow) + (r.entryNow ? ' ⚡' : '') + '</div></div>' +
+      '<div class="tw"><div class="k">Exit window</div><div class="v">' +
+      esc(r.exitWindow) + '</div></div></div>';
+
+    h += '<div class="meta">' +
+      '<span>R:R <b>1:' + (r.riskReward == null ? '—' : r.riskReward) + '</b></span>' +
+      '<span>Move <b>' + r.expectedMovePct + '%</b></span>' +
+      '<span>Risk <b>' + r.riskPct + '%</b></span>' +
+      '<span>Qty <b>' + r.qty + '</b></span>' +
+      (r.historicalHitRate != null
+        ? '<span>Hist. hit <b>' + r.historicalHitRate + '%</b></span>' : '') +
+      '<span>RSI <b>' + (r.indicators.rsi == null ? '—' : r.indicators.rsi) +
+      '</b></span>' +
+      '</div>';
+  }
+
+  h += '<div class="reasons">' +
+       esc((r.reasons || []).join(' · ') || 'No confirming factors') +
+       '</div>';
+
+  if (r.warnings && r.warnings.length) {
+    h += '<div class="warns">⚠ ' + esc(r.warnings.join(' · ')) + '</div>';
+  }
+
+  h += '<div class="breakdown" id="bd-' + r.symbol + '">' +
+       brow('Trend', r.breakdown.trend, 20) +
+       brow('Momentum', r.breakdown.momentum, 20) +
+       brow('Volume', r.breakdown.volume, 15) +
+       brow('Breakout', r.breakdown.breakout, 15) +
+       brow('Market', r.breakdown.market, 10) +
+       brow('Risk/Rew', r.breakdown.riskReward, 10) +
+       brow('Price act.', r.breakdown.priceAction, 10) +
+       '<div style="font-size:11px;color:var(--muted);margin-top:8px">' +
+       'VWAP ₹' + fmt(r.indicators.vwap) + ' · ATR ' + fmt(r.indicators.atr) +
+       ' · RelVol ' + (r.indicators.relVol == null ? '—' : r.indicators.relVol + 'x') +
+       ' · ADX ' + (r.indicators.adx == null ? '—' : r.indicators.adx) +
+       ' · Prev H/L ' + fmt(r.indicators.prevHigh) + '/' +
+       fmt(r.indicators.prevLow) +
+       '</div></div>';
+
+  h += '<div class="card-actions">' +
+       '<button class="ghost" onclick="toggleBd(\'' + r.symbol +
+       '\')">Why?</button>';
+  if (r.signal.indexOf('BUY') !== -1 || r.signal.indexOf('SELL') !== -1) {
+    h += '<button onclick="paperTrade(\'' + r.symbol +
+         '\', this)">Paper trade</button>';
+  }
+  h += '</div></div>';
+  return h;
+}
+
+function lv(k, v, cls) {
+  return '<div class="lv ' + (cls || '') + '"><div class="k">' + esc(k) +
+         '</div><div class="v">' + esc(v) + '</div></div>';
+}
+
+function brow(k, v, max) {
+  return '<div class="brow"><span class="bk">' + esc(k) +
+    '</span><span class="bbar"><i style="width:' +
+    Math.round(v / max * 100) + '%"></i></span><span class="bv">' +
+    v + '/' + max + '</span></div>';
+}
+
+function toggleBd(sym) {
+  document.getElementById('bd-' + sym).classList.toggle('open');
+}
+
+// ---------------------------------------------------------------------
+// Paper trading
+// ---------------------------------------------------------------------
+function paperTrade(sym, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Booking…';
+  google.script.run
+    .withSuccessHandler(function (res) {
+      btn.textContent = res.ok ? '✓ Booked' : 'Failed';
+      btn.disabled = res.ok;
+      toast(res.ok ? ('Paper trade opened: ' + sym)
+                   : ('Could not open: ' + res.error));
+      if (res.ok && res.performance) renderPaper(res.performance);
+    })
+    .withFailureHandler(function (e) {
+      btn.disabled = false; btn.textContent = 'Paper trade';
+      toast('Error: ' + (e.message || e));
+    })
+    .api_openPaperTrade(sym);
+}
+
+function renderPaper(p) {
+  if (!p) return;
+  document.getElementById('paperTiles').innerHTML =
+    tile('Open', p.open, 'live positions') +
+    tile('Closed', p.closed, 'completed trades') +
+    tile('Win rate', p.winRatePct + '%', p.wins + 'W / ' + p.losses + 'L') +
+    tile('Profit factor', p.profitFactor, 'gross win ÷ gross loss') +
+    tile('Total P&L', '₹' + fmt(p.totalPnl), p.totalPnlPct + '% cumulative');
+
+  var oh = '<tr><th>Symbol</th><th>Dir</th><th>Entry</th><th>SL</th>' +
+           '<th>Target</th><th>Qty</th><th>Score</th><th>Status</th></tr>';
+  if (!p.openPositions.length) {
+    oh += '<tr><td colspan="8" style="color:var(--muted);text-align:center;' +
+          'padding:22px">No open paper positions.</td></tr>';
+  } else {
+    p.openPositions.forEach(function (t) {
+      oh += '<tr><td><b>' + esc(t.symbol) + '</b></td><td>' + esc(t.direction) +
+        '</td><td>' + fmt(t.entry) + '</td><td>' + fmt(t.stopLoss) +
+        '</td><td>' + fmt(t.target) + '</td><td>' + t.qty + '</td><td>' +
+        t.score + '</td><td style="color:var(--muted)">' +
+        esc(t.notes || 'OPEN') + '</td></tr>';
+    });
+  }
+  document.getElementById('openTbl').innerHTML = oh;
+
+  var ch = '<tr><th>Symbol</th><th>Dir</th><th>Entry</th><th>Exit</th>' +
+           '<th>Reason</th><th>P&L %</th><th>P&L ₹</th></tr>';
+  if (!p.recent.length) {
+    ch += '<tr><td colspan="7" style="color:var(--muted);text-align:center;' +
+          'padding:22px">Nothing closed yet.</td></tr>';
+  } else {
+    p.recent.forEach(function (t) {
+      var cls = t.pnlPct >= 0 ? 'pos' : 'neg';
+      ch += '<tr><td><b>' + esc(t.symbol) + '</b></td><td>' +
+        esc(t.direction) + '</td><td>' + fmt(t.entry) + '</td><td>' +
+        fmt(t.exit) + '</td><td style="color:var(--muted)">' +
+        esc(t.reason) + '</td><td class="' + cls + '">' +
+        (t.pnlPct >= 0 ? '+' : '') + t.pnlPct + '%</td><td class="' + cls +
+        '">' + fmt(t.pnl) + '</td></tr>';
+    });
+  }
+  document.getElementById('closedTbl').innerHTML = ch;
+}
+
+// ---------------------------------------------------------------------
+// Backtest
+// ---------------------------------------------------------------------
+function runBt() {
+  var btn = document.getElementById('btnBt');
+  btn.disabled = true; btn.textContent = 'Running…';
+  document.getElementById('btResult').innerHTML =
+    '<div class="loading"><div class="spinner"></div>' +
+    'Replaying history bar by bar. This takes 1–3 minutes.</div>';
+
+  google.script.run
+    .withSuccessHandler(function (r) {
+      btn.disabled = false; btn.textContent = 'Run backtest';
+      renderBt(r);
+    })
+    .withFailureHandler(function (e) {
+      btn.disabled = false; btn.textContent = 'Run backtest';
+      document.getElementById('btResult').innerHTML =
+        '<div class="err">' + esc(e.message || e) + '</div>';
+    })
+    .api_runBacktest(document.getElementById('btScore').value,
+                     document.getElementById('btLimit').value);
+}
+
+function renderBt(r) {
+  if (!r || !r.ok) {
+    document.getElementById('btResult').innerHTML =
+      '<div class="err">' + esc((r && r.error) || 'Backtest failed') + '</div>';
+    return;
+  }
+  if (!r.total) {
+    document.getElementById('btResult').innerHTML =
+      '<div class="empty">No trades met the criteria. Lower the minimum ' +
+      'score or widen the stock list.</div>';
+    return;
+  }
+
+  var verdict, vcolor;
+  if (r.total < 30) {
+    verdict = 'Too few trades (' + r.total + ') to conclude anything. ' +
+              'Widen the test before drawing conclusions.';
+    vcolor = 'var(--amber)';
+  } else if (r.profitFactor >= 1.3 && r.expectancyPct > 0) {
+    verdict = 'A positive edge is plausible over this window. Forward ' +
+              'test on paper for several weeks before risking money.';
+    vcolor = 'var(--green)';
+  } else {
+    verdict = 'No demonstrated edge. Do not trade this with real money.';
+    vcolor = 'var(--red)';
+  }
+
+  var h = '';
+  if (r.truncated) {
+    h += '<div class="err">⏱ The backtest ran out of Apps Script execution ' +
+      'time after ' + r.symbolsTested + ' of ' + r.symbolsRequested +
+      ' stocks. These numbers cover a partial sample — reduce the stock ' +
+      'count and run again for a clean result.</div>';
+  }
+
+  h += '<div class="tiles">' +
+    tile('Trades', r.total, r.symbolsTested + ' stocks tested') +
+    tile('Win rate', r.winRatePct + '%', r.wins + 'W / ' + r.losses + 'L') +
+    tile('Profit factor', r.profitFactor, 'above 1.3 is meaningful') +
+    tile('Expectancy', r.expectancyPct + '%', 'net per trade') +
+    tile('Max drawdown', r.maxDrawdownPct + '%', 'worst peak-to-trough') +
+    tile('Avg win / loss', r.avgWinPct + '% / ' + r.avgLossPct + '%',
+         'after ' + r.costPctPerTrade + '% costs') +
+    '</div>';
+
+  h += '<div style="background:var(--panel);border:1px solid var(--line);' +
+    'border-left:3px solid ' + vcolor + ';border-radius:var(--radius);' +
+    'padding:14px 16px;margin-bottom:18px;font-size:13px">' +
+    '<b>Verdict.</b> ' + esc(verdict) + '</div>';
+
+  h += '<h3 style="font-size:14px;margin:0 0 10px">Does a higher score ' +
+       'actually mean a better trade?</h3>' +
+       '<div class="scroll"><table><tr><th>Score band</th><th>Trades</th>' +
+       '<th>Win rate</th><th>Avg net %</th></tr>';
+  r.byScoreBand.forEach(function (b) {
+    h += '<tr><td><b>' + esc(b.band) + '</b></td><td>' + b.trades +
+      '</td><td>' + (b.winRatePct == null ? '—' : b.winRatePct + '%') +
+      '</td><td class="' + (b.avgNetPct >= 0 ? 'pos' : 'neg') + '">' +
+      (b.avgNetPct == null ? '—' : b.avgNetPct + '%') + '</td></tr>';
+  });
+  h += '</table></div>' +
+    '<div style="font-size:11.5px;color:var(--muted);margin-top:8px">' +
+    'If the top band does not beat the bottom band here, the score is ' +
+    'not ranking anything real, and tightening the threshold will not ' +
+    'help.</div>';
+
+  h += '<h3 style="font-size:14px;margin:22px 0 10px">Last 30 trades</h3>' +
+       '<div class="scroll"><table><tr><th>Symbol</th><th>Dir</th>' +
+       '<th>Score</th><th>Entry</th><th>Exit</th><th>Net %</th>' +
+       '<th>Reason</th></tr>';
+  r.trades.slice(-30).reverse().forEach(function (t) {
+    h += '<tr><td><b>' + esc(t.symbol) + '</b></td><td>' + esc(t.direction) +
+      '</td><td>' + t.score + '</td><td>' + fmt(t.entry) + '</td><td>' +
+      fmt(t.exit) + '</td><td class="' + (t.win ? 'pos' : 'neg') + '">' +
+      (t.netPct >= 0 ? '+' : '') + t.netPct + '%</td>' +
+      '<td style="color:var(--muted)">' + esc(t.exitReason) + '</td></tr>';
+  });
+  h += '</table></div>';
+
+  document.getElementById('btResult').innerHTML = h;
+}
+
+// ---------------------------------------------------------------------
+// Utilities
+// ---------------------------------------------------------------------
+function tab(el) {
+  var tabs = document.querySelectorAll('.tab');
+  for (var i = 0; i < tabs.length; i++) tabs[i].classList.remove('active');
+  el.classList.add('active');
+  var panels = document.querySelectorAll('.panel');
+  for (var j = 0; j < panels.length; j++) panels[j].classList.remove('active');
+  document.getElementById('p-' + el.getAttribute('data-panel'))
+          .classList.add('active');
+
+  if (el.getAttribute('data-panel') === 'paper') {
+    google.script.run.withSuccessHandler(renderPaper)
+                     .api_getPaperPerformance();
+  }
+}
+
+function openSheet() {
+  google.script.run.withSuccessHandler(function (url) {
+    window.open(url, '_blank');
+  }).api_getSheetUrl();
+}
+
+function toast(msg) {
+  var t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(function () { t.remove(); }, 3200);
+}
+
+function fmt(n) {
+  if (n == null || n === '') return '—';
+  return Number(n).toLocaleString('en-IN',
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+load(false);
+</script>
+</body>
+</html>

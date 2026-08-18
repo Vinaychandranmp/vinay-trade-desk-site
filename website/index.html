@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A private intraday trading dashboard.">
+  <meta name="theme-color" content="#0d2f35">
+  <title>Vinay Trade Desk</title>
+  <link rel="preconnect" href="https://unpkg.com">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="./" aria-label="Vinay Trade Desk home">
+      <span class="brand-mark" aria-hidden="true">VT</span>
+      <span class="brand-copy">
+        <strong data-brand-name>Vinay Trade Desk</strong>
+        <small>Intraday workspace</small>
+      </span>
+    </a>
+
+    <div class="header-status" aria-live="polite">
+      <span class="status-dot" id="connectionDot"></span>
+      <span id="connectionText">Opening dashboard</span>
+      <time id="indiaTime" aria-label="Current India time"></time>
+    </div>
+
+    <nav class="header-actions" aria-label="Dashboard actions">
+      <button class="icon-button" id="refreshButton" type="button"
+              aria-label="Refresh dashboard" data-tooltip="Refresh dashboard">
+        <i data-lucide="refresh-cw" aria-hidden="true"></i>
+      </button>
+      <a class="button-link" id="directDashboardLink" target="_blank"
+         rel="noopener noreferrer">
+        Open dashboard
+        <i data-lucide="arrow-up-right" aria-hidden="true"></i>
+      </a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="workspace" aria-label="Trading dashboard">
+      <div class="workspace-bar">
+        <div>
+          <p class="eyebrow">Live workspace</p>
+          <h1>Market Scanner</h1>
+        </div>
+        <div class="workspace-tools">
+          <span class="app-state" id="appState">Loading</span>
+          <button class="icon-button" id="fullscreenButton" type="button"
+                  aria-label="Toggle full screen" data-tooltip="Toggle full screen">
+            <i data-lucide="maximize-2" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="dashboard-shell" id="dashboardShell">
+        <div class="frame-loader" id="frameLoader" role="status">
+          <span class="loader-mark" aria-hidden="true"></span>
+          <span>Loading scanner</span>
+        </div>
+        <iframe id="dashboardFrame" title="Trading dashboard" loading="eager"
+                referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <span data-brand-name>Vinay Trade Desk</span>
+    <span class="footer-divider" aria-hidden="true"></span>
+    <span>Signals are research prompts, not trading advice.</span>
+    <span class="footer-divider" aria-hidden="true"></span>
+    <a id="footerDashboardLink" target="_blank" rel="noopener noreferrer">Open directly</a>
+  </footer>
+
+  <script src="site-config.js"></script>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+/**
+ * Alerts.gs — email notifications for strong setups.
+ *
+ * Deliberately conservative: one email per symbol per day, and only for
+ * signals that clear the score threshold with no more than one warning.
+ * An alert system that cries wolf gets ignored, which is worse than
+ * having none.
+ */
+
+function sendAlerts(scanResult) {
+  if (!setting('ALERTS_ENABLED', CONFIG.ALERTS.ENABLED)) {
+    return { ok: true, sent: 0 };
+  }
+
+  const minScore = Number(setting('ALERT_MIN_SCORE', CONFIG.ALERTS.MIN_SCORE));
+  const to = String(setting('ALERT_EMAIL', CONFIG.ALERTS.EMAIL)).trim() ||
+             Session.getEffectiveUser().getEmail();
+  if (!to) return { ok: false, error: 'No alert recipient' };
+
+  const today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyyMMdd');
+  const props = PropertiesService.getScriptProperties();
+
+  const candidates = scanResult.results.filter(function (r) {
+    if (r.score < minScore) return false;
+    if (r.signal === 'WAIT' || r.signal === 'AVOID') return false;
+    if (r.warnings && r.warnings.length > 1) return false;
+    return props.getProperty('alerted_' + today + '_' + r.symbol) === null;
+  }).slice(0, 5);
+
+  if (!candidates.length) return { ok: true, sent: 0 };
+
+  const quotaLeft = MailApp.getRemainingDailyQuota();
+  if (quotaLeft < 1) {
+    logLine('WARN', 'Mail quota exhausted; alerts skipped');
+    return { ok: false, error: 'Mail quota exhausted' };
+  }
+
+  const subject = '🚨 ' + candidates.length + ' trade signal' +
+                  (candidates.length > 1 ? 's' : '') + ' — ' +
+                  candidates.map(function (c) { return c.symbol; }).join(', ');
+
+  try {
+    MailApp.sendEmail({
+      to: to,
+      subject: subject,
+      htmlBody: buildAlertHtml_(candidates, scanResult)
+    });
+    candidates.forEach(function (c) {
+      props.setProperty('alerted_' + today + '_' + c.symbol, '1');
+    });
+    logLine('INFO', 'Alert sent for ' + candidates.length + ' signals');
+    return { ok: true, sent: candidates.length };
+  } catch (e) {
+    logLine('ERROR', 'Alert send failed: ' + e);
+    return { ok: false, error: String(e) };
+  }
+}
+
+function buildAlertHtml_(signals, scanResult) {
+  const url = ScriptApp.getService().getUrl() || '';
+  const m = scanResult.market;
+
+  const cards = signals.map(function (s) {
+    const colour = s.signal.indexOf('BUY') !== -1 ? '#16a34a' : '#dc2626';
+    const rows = [
+      ['Signal', '<b style="color:' + colour + '">' + s.signal + '</b>'],
+      ['Score', s.score + ' / 100'],
+      ['LTP', '₹' + s.ltp + ' (' +
+              (s.changePct >= 0 ? '+' : '') + s.changePct + '%)'],
+      ['Entry range', '₹' + s.entryLow + ' – ₹' + s.entryHigh],
+      ['Target', '₹' + s.target + '  (' + s.expectedMovePct + '%)'],
+      ['Stop loss', '₹' + s.stopLoss + '  (' + s.riskPct + '%)'],
+      ['Risk : reward', '1 : ' + s.riskReward],
+      ['Suggested qty', s.qty],
+      ['Entry window', s.entryWindow + (s.entryNow ? ' (now)' : '')],
+      ['Exit window', s.exitWindow],
+      ['Historical hit rate', s.historicalHitRate != null
+        ? s.historicalHitRate + '%' : 'n/a']
+    ].map(function (r) {
+      return '<tr><td style="padding:4px 12px 4px 0;color:#6b7280">' +
+             r[0] + '</td><td style="padding:4px 0"><b>' + r[1] +
+             '</b></td></tr>';
+    }).join('');
+
+    const warn = (s.warnings && s.warnings.length)
+      ? '<div style="margin-top:8px;padding:8px;background:#fef3c7;' +
+        'border-radius:6px;font-size:13px;color:#92400e">⚠️ ' +
+        s.warnings.join(' · ') + '</div>'
+      : '';
+
+    return '<div style="border:1px solid #e5e7eb;border-radius:10px;' +
+      'padding:16px;margin-bottom:14px">' +
+      '<div style="font-size:18px;font-weight:700;margin-bottom:8px">' +
+      s.symbol + ' <span style="font-weight:400;color:#6b7280;font-size:14px">' +
+      s.name + '</span></div>' +
+      '<table style="font-size:14px;border-collapse:collapse">' + rows +
+      '</table>' +
+      '<div style="margin-top:10px;font-size:13px;color:#4b5563">' +
+      (s.reasons || []).join(' · ') + '</div>' + warn + '</div>';
+  }).join('');
+
+  return '<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;' +
+    'max-width:640px;margin:0 auto">' +
+    '<h2 style="margin-bottom:4px">Trading Assistant</h2>' +
+    '<div style="color:#6b7280;font-size:14px;margin-bottom:16px">' +
+    'NIFTY ' + (m && m.ok ? (m.ltp + ' (' + m.changePct + '%) — ' + m.label)
+                          : 'unavailable') +
+    ' · ' + Utilities.formatDate(new Date(), 'Asia/Kolkata',
+                                 'dd MMM yyyy HH:mm') + ' IST</div>' +
+    cards +
+    (url ? '<a href="' + url + '" style="display:inline-block;' +
+           'background:#111827;color:#fff;padding:10px 18px;' +
+           'border-radius:6px;text-decoration:none">Open dashboard</a>' : '') +
+    '<p style="color:#9ca3af;font-size:12px;margin-top:24px;' +
+    'border-top:1px solid #e5e7eb;padding-top:12px">' +
+    'Generated by an automated technical scanner for your own research ' +
+    'and paper trading. Not investment advice. Signals are probabilistic ' +
+    'and frequently wrong. Never risk money you cannot afford to lose.' +
+    '</p></div>';
+}
+
+/** Test the alert path without waiting for a real setup. */
+function testAlert() {
+  const scan = runScan(false);
+  if (!scan.ok || !scan.results.length) {
+    Logger.log('No results to alert on');
+    return;
+  }
+  const top = scan.results.slice(0, 2);
+  MailApp.sendEmail({
+    to: Session.getEffectiveUser().getEmail(),
+    subject: '[TEST] Trading Assistant alert',
+    htmlBody: buildAlertHtml_(top, scan)
+  });
+  Logger.log('Test alert sent to ' + Session.getEffectiveUser().getEmail());
+}

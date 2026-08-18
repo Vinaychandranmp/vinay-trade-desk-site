@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A private intraday trading dashboard.">
-  <meta name="theme-color" content="#0d2f35">
+  <meta name="description" content="A private intraday trading signal workspace.">
+  <meta name="theme-color" content="#0d4145">
   <title>Vinay Trade Desk</title>
   <link rel="preconnect" href="https://unpkg.com">
   <link rel="stylesheet" href="styles.css">
@@ -13,64 +13,64 @@
   <header class="site-header">
     <a class="brand" href="./" aria-label="Vinay Trade Desk home">
       <span class="brand-mark" aria-hidden="true">VT</span>
-      <span class="brand-copy">
-        <strong data-brand-name>Vinay Trade Desk</strong>
-        <small>Intraday workspace</small>
-      </span>
+      <span class="brand-copy"><strong data-brand-name>Vinay Trade Desk</strong><small>Intraday workspace</small></span>
     </a>
-
     <div class="header-status" aria-live="polite">
       <span class="status-dot" id="connectionDot"></span>
-      <span id="connectionText">Opening dashboard</span>
+      <span id="connectionText">Connecting scanner</span>
       <time id="indiaTime" aria-label="Current India time"></time>
     </div>
-
     <nav class="header-actions" aria-label="Dashboard actions">
-      <button class="icon-button" id="refreshButton" type="button"
-              aria-label="Refresh dashboard" data-tooltip="Refresh dashboard">
-        <i data-lucide="refresh-cw" aria-hidden="true"></i>
-      </button>
-      <a class="button-link" id="directDashboardLink" target="_blank"
-         rel="noopener noreferrer">
-        Open dashboard
-        <i data-lucide="arrow-up-right" aria-hidden="true"></i>
-      </a>
+      <button class="icon-button" id="refreshButton" type="button" aria-label="Rescan market" data-tooltip="Rescan market"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
+      <a class="button-link" id="directDashboardLink" target="_blank" rel="noopener noreferrer">Full dashboard<i data-lucide="arrow-up-right" aria-hidden="true"></i></a>
     </nav>
   </header>
 
   <main>
-    <section class="workspace" aria-label="Trading dashboard">
+    <section class="workspace" aria-label="Trading signals">
       <div class="workspace-bar">
-        <div>
-          <p class="eyebrow">Live workspace</p>
-          <h1>Market Scanner</h1>
-        </div>
-        <div class="workspace-tools">
-          <span class="app-state" id="appState">Loading</span>
-          <button class="icon-button" id="fullscreenButton" type="button"
-                  aria-label="Toggle full screen" data-tooltip="Toggle full screen">
-            <i data-lucide="maximize-2" aria-hidden="true"></i>
-          </button>
-        </div>
+        <div><p class="eyebrow">Live workspace</p><h1>Market Scanner</h1></div>
+        <div class="scan-meta"><span id="providerLabel">Connecting</span><span id="generatedAt">-</span></div>
       </div>
 
-      <div class="dashboard-shell" id="dashboardShell">
-        <div class="frame-loader" id="frameLoader" role="status">
-          <span class="loader-mark" aria-hidden="true"></span>
-          <span>Loading scanner</span>
+      <div class="notice" id="errorBox" role="alert" hidden></div>
+
+      <section class="market-strip" aria-label="Market overview">
+        <div class="market-context">
+          <p class="section-label">Market context</p>
+          <div class="market-name">NIFTY 50</div>
+          <div class="market-price" id="marketPrice">-</div>
+          <div class="market-bias" id="marketBias">Loading</div>
         </div>
-        <iframe id="dashboardFrame" title="Trading dashboard" loading="eager"
-                referrerpolicy="strict-origin-when-cross-origin"></iframe>
-      </div>
+        <dl class="scan-stats" id="scanStats">
+          <div><dt>Market</dt><dd id="marketStatus">Connecting</dd></div>
+          <div><dt>Scanned</dt><dd id="scannedCount">-</dd></div>
+          <div><dt>Buy setups</dt><dd id="buyCount">-</dd></div>
+          <div><dt>Sell setups</dt><dd id="sellCount">-</dd></div>
+        </dl>
+      </section>
+
+      <section class="signal-toolbar" aria-label="Signal filters">
+        <div class="filter-group" role="group" aria-label="Filter signals">
+          <button class="filter-button active" type="button" data-filter="ACTIONABLE">Actionable</button>
+          <button class="filter-button" type="button" data-filter="BUY">Buy</button>
+          <button class="filter-button" type="button" data-filter="SELL">Sell</button>
+          <button class="filter-button" type="button" data-filter="ALL">All</button>
+        </div>
+        <p class="provider-note" id="providerNote">Loading market data</p>
+      </section>
+
+      <section class="signals-section" aria-label="Stock signals">
+        <div class="loading-state" id="loadingState" role="status"><span class="loader-mark" aria-hidden="true"></span><span>Loading signals</span></div>
+        <div class="signal-grid" id="signalGrid"></div>
+      </section>
     </section>
   </main>
 
   <footer class="site-footer">
-    <span data-brand-name>Vinay Trade Desk</span>
-    <span class="footer-divider" aria-hidden="true"></span>
-    <span>Signals are research prompts, not trading advice.</span>
-    <span class="footer-divider" aria-hidden="true"></span>
-    <a id="footerDashboardLink" target="_blank" rel="noopener noreferrer">Open directly</a>
+    <span data-brand-name>Vinay Trade Desk</span><span class="footer-divider" aria-hidden="true"></span>
+    <span>Signals are research prompts, not trading advice.</span><span class="footer-divider" aria-hidden="true"></span>
+    <a id="footerDashboardLink" target="_blank" rel="noopener noreferrer">Paper trading and backtest</a>
   </footer>
 
   <script src="site-config.js"></script>

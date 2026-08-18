@@ -1,8 +1,10 @@
 # Vinay Trade Desk Website
 
-This separate static website displays the existing Apps Script trading dashboard
-inside a branded workspace. It does not contain broker credentials or send
-orders; the scanner continues to run from Apps Script.
+This separate branded website displays the Apps Script scanner in a native
+workspace. A Cloudflare Pages Function reads the public Apps Script JSON API,
+so the website can refresh scans without embedding an Apps Script page. It does
+not contain broker credentials or send orders; the scanner continues to run
+from Apps Script.
 
 ## Change the name or dashboard URL
 
@@ -24,12 +26,14 @@ This project can use this structure in one GitHub repository:
 ```text
 apps-script/       Google Apps Script source (.gs, .html, appsscript.json)
 website/           Public branded website
+functions/         Cloudflare Pages API bridge for the scanner
 Trading.md         Project history and change record
 README.md          Project documentation
 ```
 
-Cloudflare publishes only `website/`. The Apps Script source remains in Git for
-backup and version history, but it is not served as part of the public site.
+Cloudflare publishes only `website/` as public files. The `functions/` folder
+becomes the site's same-origin `/api/dashboard` endpoint. The Apps Script source
+remains in Git for backup and version history, but it is not served publicly.
 
 ## Publish free with Cloudflare Pages
 
@@ -44,10 +48,11 @@ backup and version history, but it is not served as part of the public site.
    Build output:     website
    ```
 
-   For **Direct Upload**, upload the files inside this `website` folder, with
-   `index.html` at the top level of the upload instead.
 5. Click **Deploy**. Cloudflare will provide an address similar to
    `vinay-trade-desk.pages.dev`.
+
+This project requires **Git integration**, not Direct Upload, because
+Cloudflare Pages Functions are used for the API bridge.
 
 Cloudflare Pages supports plain static HTML and provides a project `*.pages.dev`
 subdomain after deployment. Official guide:

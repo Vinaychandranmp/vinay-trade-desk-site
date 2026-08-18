@@ -255,6 +255,26 @@ When the whole project is stored in one repository, Git tracks both
 `apps-script/` and `website/`. Cloudflare Pages should use `website` as its
 build-output directory, so only the branded website is publicly served.
 
+## Cloudflare Rescan Repair
+
+The direct Apps Script API was checked on 19 Aug 2026 and returned a successful
+scan: `18 / 18` requested stocks were scored with no data failures. The branded
+site's `Could not load / Unknown error` during rescan was therefore caused by
+embedding the interactive Apps Script HTML page inside a Cloudflare page.
+
+The website was changed from an embedded Apps Script iframe to a native signal
+dashboard. New file: `functions/api/dashboard.js`. It is a Cloudflare Pages
+Function that reads the Apps Script `?page=api` JSON endpoint server-side and
+exposes it to the branded site at `/api/dashboard`. `website/app.js` now calls
+this same-origin endpoint for the initial load and rescan, giving readable
+errors instead of the previous blank `Unknown error`. `website/index.html` and
+`website/styles.css` were updated for the native signal cards and filters.
+
+Cloudflare must remain connected through Git integration because Pages
+Functions are not available with Direct Upload. Use `website` as the build
+output directory; Cloudflare automatically discovers the root `functions/`
+folder.
+
 ## Settings Sheet Repair
 
 `apps-script/Setup.gs` was updated so that running `setupTradingAssistant`

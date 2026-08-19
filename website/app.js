@@ -61,6 +61,7 @@
   }
 
   async function loadDashboardData(forceRefresh, signal) {
+    var cloudflareFailure;
     try {
       var response = await fetch('/api/dashboard' + (forceRefresh ? '?refresh=1' : ''), {
         headers: { Accept: 'application/json' }, signal: signal
@@ -75,10 +76,40 @@
       if (!response.ok) throw new Error(data.error || ('Cloudflare API failed (HTTP ' + response.status + ').'));
       if (!data.ok) throw new Error(data.error || 'The scanner could not complete this request.');
       return data;
-    } catch (cloudflareError) {
-      if (cloudflareError.name === 'AbortError') throw cloudflareError;
-      return loadDashboardJsonp(forceRefresh);
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      cloudflareFailure = error;
     }
+
+    try {
+      return await loadAppsScriptApi(forceRefresh, signal);
+    } catch (directError) {
+      if (directError.name === 'AbortError') throw directError;
+      try {
+        return await loadDashboardJsonp(forceRefresh);
+      } catch (jsonpError) {
+        throw new Error('Cloudflare route: ' + cloudflareFailure.message +
+          ' Direct API: ' + directError.message + ' JSONP: ' + jsonpError.message);
+      }
+    }
+  }
+
+  async function loadAppsScriptApi(forceRefresh, signal) {
+    var separator = config.appUrl.indexOf('?') === -1 ? '?' : '&';
+    var url = config.appUrl + separator + 'page=api' + (forceRefresh ? '&refresh=1' : '');
+    var response = await fetch(url, {
+      headers: { Accept: 'application/json' }, signal: signal, cache: 'no-store'
+    });
+    var body = await response.text();
+    var data;
+    try {
+      data = JSON.parse(body);
+    } catch (parseError) {
+      throw new Error('Apps Script returned a non-JSON response (HTTP ' + response.status + ').');
+    }
+    if (!response.ok) throw new Error(data.error || ('Apps Script failed (HTTP ' + response.status + ').'));
+    if (!data.ok) throw new Error(data.error || 'The direct scanner could not complete this request.');
+    return data;
   }
 
   function loadDashboardJsonp(forceRefresh) {

@@ -327,10 +327,11 @@ even though the direct Apps Script API returned HTTP 200, used UPSTOX, and
 analysed 18/18 symbols. That indicates the Pages `/api/dashboard` route was
 returning an HTML/404 response rather than scanner JSON. Updated
 `website/app.js` to prefer the same-origin Cloudflare API but automatically use
-the Apps Script read-only JSONP endpoint when the Cloudflare response fails or
-is not JSON. The dashboard can now load while the Pages Function deployment is
-corrected. Updated `website/README.md` to state that Cloudflare's Root directory
-must be the repository root because `functions/` is located there.
+the Apps Script read-only CORS API, then its JSONP endpoint, when the
+Cloudflare response fails or is not JSON. The dashboard can now load while the
+Pages Function deployment is corrected. Updated `website/README.md` to state
+that Cloudflare's Root directory must be the repository root because
+`functions/` is located there.
 
 ## Settings Sheet Repair
 

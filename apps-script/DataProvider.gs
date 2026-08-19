@@ -438,26 +438,42 @@ var UpstoxProvider_ = {
     const map = getUpstoxInstrumentMap_();
     const out = {};
     const size = CONFIG.FETCH_BATCH_SIZE;
+    const interval = Math.max(1, parseInt(CONFIG.INTRADAY_INTERVAL, 10) || 5);
+    const toDate = upstoxDate_(0);
+    const fromDate = upstoxDate_(-Math.max(5, upstoxRangeDays_()));
 
     for (let i = 0; i < symbols.length; i += size) {
       const chunk = symbols.slice(i, i + size);
-      const requests = chunk.map(function (s) {
-        const key = map[s] || ('NSE_EQ|' + s);
+      const requestPairs = chunk.map(function (s) {
+        const key = map[s];
+        if (!key) {
+          out[s] = { symbol: s, ok: false,
+                     error: 'Upstox instrument key not found', bars: [] };
+          return null;
+        }
+        const encodedKey = encodeURIComponent(key);
         return {
-          url: 'https://api.upstox.com/v2/historical-candle/intraday/' +
-               encodeURIComponent(key) + '/' +
-               (parseInt(CONFIG.INTRADAY_INTERVAL, 10) || 5) + 'minute',
-          method: 'get',
-          muteHttpExceptions: true,
-          headers: {
-            'Authorization': 'Bearer ' + token,
-            'Accept': 'application/json'
+          symbol: s,
+          request: {
+            url: 'https://api.upstox.com/v3/historical-candle/' + encodedKey +
+                 '/minutes/' + interval + '/' + toDate + '/' + fromDate,
+            method: 'get',
+            muteHttpExceptions: true,
+            headers: {
+              'Authorization': 'Bearer ' + token,
+              'Accept': 'application/json',
+              'Content-Type': 'application/json'
+            }
           }
         };
       });
 
+      const usable = requestPairs.filter(function (pair) { return !!pair; });
+      if (!usable.length) continue;
+      const requests = usable.map(function (pair) { return pair.request; });
       UrlFetchApp.fetchAll(requests).forEach(function (resp, k) {
-        out[chunk[k]] = UpstoxProvider_.parse(chunk[k], resp);
+        const symbol = usable[k].symbol;
+        out[symbol] = UpstoxProvider_.parse(symbol, resp);
       });
     }
     return out;
@@ -466,8 +482,12 @@ var UpstoxProvider_ = {
   parse: function (symbol, resp) {
     try {
       if (resp.getResponseCode() !== 200) {
+        const body = safeJson_(resp.getContentText());
+        const detail = body && body.errors && body.errors[0] &&
+          (body.errors[0].message || body.errors[0].errorCode);
         return { symbol: symbol, ok: false,
-                 error: 'HTTP ' + resp.getResponseCode(), bars: [] };
+                 error: 'HTTP ' + resp.getResponseCode() +
+                   (detail ? ' - ' + detail : ''), bars: [] };
       }
       const d = JSON.parse(resp.getContentText());
       const candles = (d.data && d.data.candles) || [];
@@ -489,7 +509,8 @@ var UpstoxProvider_ = {
 function getUpstoxInstrumentMap_() {
   const props = PropertiesService.getScriptProperties();
   const cached = props.getProperty('UPSTOX_INSTRUMENT_MAP');
-  if (cached) {
+  const cacheVersion = props.getProperty('UPSTOX_INSTRUMENT_MAP_VERSION');
+  if (cached && cacheVersion === 'V3') {
     try { return JSON.parse(cached); } catch (e) { /* rebuild */ }
   }
   const map = {};
@@ -508,10 +529,27 @@ function getUpstoxInstrumentMap_() {
       map[String(rows[i][iSym]).trim()] = String(rows[i][iKey]).trim();
     }
     props.setProperty('UPSTOX_INSTRUMENT_MAP', JSON.stringify(map));
+    props.setProperty('UPSTOX_INSTRUMENT_MAP_VERSION', 'V3');
   } catch (e) {
     logLine('ERROR', 'Upstox instrument master failed: ' + e);
   }
   return map;
+}
+
+function upstoxRangeDays_() {
+  const value = String(CONFIG.INTRADAY_RANGE || '5d');
+  const match = value.match(/(\d+)/);
+  return match ? Number(match[1]) : 5;
+}
+
+function upstoxDate_(offsetDays) {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  return Utilities.formatDate(date, 'Asia/Kolkata', 'yyyy-MM-dd');
+}
+
+function safeJson_(text) {
+  try { return JSON.parse(text); } catch (e) { return null; }
 }
 
 // =====================================================================

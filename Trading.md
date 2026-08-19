@@ -303,6 +303,17 @@ the fallback only when no Upstox token is configured, or when another provider
 is explicitly selected. Updated `README.md` to reflect the new provider default
 and Yahoo fallback behaviour.
 
+## Upstox HTTP 400 Repair
+
+After Upstox was activated, every stock failed with `HTTP 400`. The provider had
+been calling Upstox's deprecated V2 candle route with an invalid `5minute` path
+segment. Updated `apps-script/DataProvider.gs` to use Upstox V3 Historical
+Candle API format: `/v3/historical-candle/{instrument_key}/minutes/5/{to}/{from}`.
+The adapter now requests several days of 5-minute history, reports Upstox's
+actual error message where available, and rebuilds the cached instrument map
+under a new V3 cache version. Missing instrument keys now report a direct mapping
+error instead of generating invalid `NSE_EQ|SYMBOL` requests.
+
 ## Settings Sheet Repair
 
 `apps-script/Setup.gs` was updated so that running `setupTradingAssistant`

@@ -9,13 +9,17 @@ export async function onRequestGet(context) {
   }
 
   try {
-    const upstream = await fetch(upstreamUrl.toString(), { headers: { Accept: 'application/json' } });
+    const upstream = await fetch(upstreamUrl.toString(), {
+      headers: { Accept: 'application/json' },
+      redirect: 'follow'
+    });
     const body = await upstream.text();
     let payload;
     try {
       payload = JSON.parse(body);
     } catch (error) {
-      return jsonResponse({ ok: false, error: 'The Apps Script dashboard returned an invalid response.' }, 502);
+      const type = upstream.headers.get('content-type') || 'an unknown content type';
+      return jsonResponse({ ok: false, error: 'The Apps Script dashboard returned ' + type + ' instead of scan data.' }, 502);
     }
     if (!upstream.ok) {
       return jsonResponse({ ok: false, error: payload.error || 'The Apps Script dashboard is unavailable.' }, 502);

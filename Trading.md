@@ -275,6 +275,22 @@ Functions are not available with Direct Upload. Use `website` as the build
 output directory; Cloudflare automatically discovers the root `functions/`
 folder.
 
+## Apps Script Dashboard Load Repair
+
+The user reported that the direct Apps Script `/exec` dashboard showed
+`Could not load / Unknown error` while **Executions** showed no errors. A direct
+read-only request to `?page=api&refresh=1` succeeded with `HTTP 200` and an
+`18 / 18` stock scan, showing that the scanner itself was healthy and the error
+occurred in the browser-side `google.script.run` call.
+
+Updated `apps-script/WebApp.gs` and `apps-script/Index.html` to load scanner
+data through a read-only JSONP callback to the existing `?page=api` endpoint.
+The API validates callback names before returning JavaScript. This bypasses the
+failing browser-side scan call while leaving Paper Trading and Backtest actions
+on their existing Apps Script calls. The Cloudflare Function was also updated
+to explicitly follow Google's ContentService redirect and provide a meaningful
+content-type error if the upstream response is not JSON.
+
 ## Settings Sheet Repair
 
 `apps-script/Setup.gs` was updated so that running `setupTradingAssistant`

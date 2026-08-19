@@ -311,6 +311,7 @@
 </div>
 
 <script>
+var DASHBOARD_API_URL = <?!= JSON.stringify(dashboardApiUrl) ?>;
 var STATE = { data: null, filter: 'ACTIONABLE', loading: false,
               refreshTimer: null, refreshSeconds: 0 };
 
@@ -325,10 +326,34 @@ function load(force) {
   document.getElementById('cards').innerHTML = '';
   document.getElementById('errBox').innerHTML = '';
 
-  google.script.run
-    .withSuccessHandler(onData)
-    .withFailureHandler(onFail)
-    .api_getDashboard(!!force);
+  if (!DASHBOARD_API_URL) {
+    onFail('The dashboard API URL is unavailable. Deploy the web app again.');
+    return;
+  }
+
+  var callbackName = 'dashboardJsonp_' + Date.now() + '_' +
+    Math.floor(Math.random() * 1000000);
+  var script = document.createElement('script');
+  var done = false;
+
+  function cleanup() {
+    if (done) return;
+    done = true;
+    delete window[callbackName];
+    if (script.parentNode) script.parentNode.removeChild(script);
+  }
+
+  window[callbackName] = function (data) {
+    cleanup();
+    onData(data);
+  };
+  script.onerror = function () {
+    cleanup();
+    onFail('The scanner data endpoint could not be reached.');
+  };
+  script.src = DASHBOARD_API_URL + '?page=api&callback=' +
+    encodeURIComponent(callbackName) + (force ? '&refresh=1' : '');
+  document.head.appendChild(script);
 }
 
 function onFail(err) {

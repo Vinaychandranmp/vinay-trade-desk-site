@@ -54,6 +54,14 @@ remains in Git for backup and version history, but it is not served publicly.
 This project requires **Git integration**, not Direct Upload, because
 Cloudflare Pages Functions are used for the API bridge.
 
+## Apps Script dashboard fallback
+
+The Apps Script dashboard uses the same read-only API through JSONP for scanner
+loads. This avoids a browser-side `google.script.run` failure from hiding the
+actual scan results. The API permits only generated callback names and remains
+read-only; paper-trading and backtest actions keep using Apps Script's standard
+server call mechanism.
+
 Cloudflare Pages supports plain static HTML and provides a project `*.pages.dev`
 subdomain after deployment. Official guide:
 https://developers.cloudflare.com/pages/framework-guides/deploy-anything/

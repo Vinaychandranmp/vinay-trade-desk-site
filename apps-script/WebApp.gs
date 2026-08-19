@@ -3,26 +3,41 @@
  */
 
 function doGet(e) {
-  if (e && e.parameter && e.parameter.action === 'kite_callback') {
+  const params = (e && e.parameter) || {};
+
+  if (params.action === 'kite_callback') {
     return handleKiteCallback_(e);
   }
 
-  const page = (e && e.parameter && e.parameter.page) || 'dashboard';
+  const page = params.page || 'dashboard';
 
   // Lightweight JSON endpoint, useful for a mobile app or a widget later.
   if (page === 'api') {
-    const data = api_getDashboard(e.parameter.refresh === '1');
+    const data = api_getDashboard(params.refresh === '1');
+    const callback = jsonpCallback_(params.callback);
+    if (callback) {
+      return ContentService
+        .createTextOutput(callback + '(' + JSON.stringify(data) + ');')
+        .setMimeType(ContentService.MimeType.JAVASCRIPT);
+    }
     return ContentService
       .createTextOutput(JSON.stringify(data))
       .setMimeType(ContentService.MimeType.JSON);
   }
 
-  return HtmlService.createTemplateFromFile('Index')
+  const template = HtmlService.createTemplateFromFile('Index');
+  template.dashboardApiUrl = ScriptApp.getService().getUrl() || '';
+  return template
     .evaluate()
     .setTitle('Trading Assistant')
     .setFaviconUrl('https://ssl.gstatic.com/docs/spreadsheets/favicon3.ico')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function jsonpCallback_(value) {
+  const name = String(value || '');
+  return /^[A-Za-z_$][A-Za-z0-9_$]{0,99}$/.test(name) ? name : '';
 }
 
 function include(filename) {

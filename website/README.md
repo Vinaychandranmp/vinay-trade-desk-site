@@ -31,9 +31,10 @@ Trading.md         Project history and change record
 README.md          Project documentation
 ```
 
-Cloudflare publishes only `website/` as public files. The `functions/` folder
-becomes the site's same-origin `/api/dashboard` endpoint. The Apps Script source
-remains in Git for backup and version history, but it is not served publicly.
+Cloudflare publishes only `website/` as public files. The repository-level
+`functions/` folder becomes the site's same-origin `/api/dashboard` endpoint.
+The Apps Script source remains in Git for backup and version history, but it is
+not served publicly.
 
 ## Publish free with Cloudflare Pages
 
@@ -53,6 +54,11 @@ remains in Git for backup and version history, but it is not served publicly.
 
 This project requires **Git integration**, not Direct Upload, because
 Cloudflare Pages Functions are used for the API bridge.
+
+Keep **Root directory** blank (the repository root). The `functions/` folder
+must be at that project root for Cloudflare to create `/api/dashboard`. The
+website also has a read-only JSONP fallback to the Apps Script scanner, so an
+incorrect Pages Function route no longer stops the dashboard from loading.
 
 ## Apps Script dashboard fallback
 

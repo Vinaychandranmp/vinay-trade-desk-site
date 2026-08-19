@@ -45,14 +45,7 @@
     var timeout = window.setTimeout(function () { controller.abort(); }, 45000);
 
     try {
-      var response = await fetch('/api/dashboard' + (forceRefresh ? '?refresh=1' : ''), {
-        headers: { Accept: 'application/json' }, signal: controller.signal
-      });
-      var body = await response.text();
-      var data;
-      try { data = JSON.parse(body); } catch (parseError) { throw new Error('The scanner returned an invalid response.'); }
-      if (!response.ok) throw new Error(data.error || ('Scanner request failed (HTTP ' + response.status + ').'));
-      if (!data.ok) throw new Error(data.error || 'The scanner could not complete this request.');
+      var data = await loadDashboardData(forceRefresh, controller.signal);
       state.data = data;
       renderDashboard(data);
       setConnection('ready', 'Scanner connected');
@@ -65,6 +58,65 @@
       window.clearTimeout(timeout);
       setLoading(false);
     }
+  }
+
+  async function loadDashboardData(forceRefresh, signal) {
+    try {
+      var response = await fetch('/api/dashboard' + (forceRefresh ? '?refresh=1' : ''), {
+        headers: { Accept: 'application/json' }, signal: signal
+      });
+      var body = await response.text();
+      var data;
+      try {
+        data = JSON.parse(body);
+      } catch (parseError) {
+        throw new Error('Cloudflare API returned a non-JSON response (HTTP ' + response.status + ').');
+      }
+      if (!response.ok) throw new Error(data.error || ('Cloudflare API failed (HTTP ' + response.status + ').'));
+      if (!data.ok) throw new Error(data.error || 'The scanner could not complete this request.');
+      return data;
+    } catch (cloudflareError) {
+      if (cloudflareError.name === 'AbortError') throw cloudflareError;
+      return loadDashboardJsonp(forceRefresh);
+    }
+  }
+
+  function loadDashboardJsonp(forceRefresh) {
+    return new Promise(function (resolve, reject) {
+      var callbackName = 'tradeDeskJsonp_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+      var script = document.createElement('script');
+      var settled = false;
+      var separator = config.appUrl.indexOf('?') === -1 ? '?' : '&';
+      var cleanup = function () {
+        window.clearTimeout(timer);
+        script.remove();
+        try { delete window[callbackName]; } catch (e) { window[callbackName] = undefined; }
+      };
+      var finish = function (handler, value) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        handler(value);
+      };
+      var timer = window.setTimeout(function () {
+        finish(reject, new Error('The direct scanner fallback timed out.'));
+      }, 40000);
+
+      window[callbackName] = function (data) {
+        if (!data || !data.ok) {
+          finish(reject, new Error((data && data.error) || 'The direct scanner could not complete this request.'));
+          return;
+        }
+        finish(resolve, data);
+      };
+      script.async = true;
+      script.onerror = function () {
+        finish(reject, new Error('The direct scanner endpoint could not be reached.'));
+      };
+      script.src = config.appUrl + separator + 'page=api&callback=' + encodeURIComponent(callbackName) +
+        (forceRefresh ? '&refresh=1' : '');
+      document.head.appendChild(script);
+    });
   }
 
   function scheduleRefresh(seconds) {

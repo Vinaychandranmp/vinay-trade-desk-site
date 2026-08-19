@@ -510,26 +510,35 @@ function getUpstoxInstrumentMap_() {
   const props = PropertiesService.getScriptProperties();
   const cached = props.getProperty('UPSTOX_INSTRUMENT_MAP');
   const cacheVersion = props.getProperty('UPSTOX_INSTRUMENT_MAP_VERSION');
-  if (cached && cacheVersion === 'V3') {
+  if (cached && cacheVersion === 'V4') {
     try { return JSON.parse(cached); } catch (e) { /* rebuild */ }
   }
   const map = {};
   try {
-    const csv = UrlFetchApp.fetch(
-      'https://assets.upstox.com/market-quote/instruments/exchange/NSE.csv.gz',
+    const response = UrlFetchApp.fetch(
+      'https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz',
       { muteHttpExceptions: true });
-    const rows = Utilities.parseCsv(
-      Utilities.ungzip(csv.getBlob()).getDataAsString());
-    const head = rows[0].map(function (h) { return h.trim().toLowerCase(); });
-    const iKey = head.indexOf('instrument_key');
-    const iSym = head.indexOf('tradingsymbol');
-    const iType = head.indexOf('instrument_type');
-    for (let i = 1; i < rows.length; i++) {
-      if (iType !== -1 && rows[i][iType] !== 'EQ') continue;
-      map[String(rows[i][iSym]).trim()] = String(rows[i][iKey]).trim();
+    if (response.getResponseCode() !== 200) {
+      throw new Error('HTTP ' + response.getResponseCode());
+    }
+    const instruments = JSON.parse(
+      Utilities.ungzip(response.getBlob()).getDataAsString());
+    if (!Array.isArray(instruments)) {
+      throw new Error('instrument file is not an array');
+    }
+    instruments.forEach(function (item) {
+      if (item.segment !== 'NSE_EQ' || !item.trading_symbol ||
+          !item.instrument_key) return;
+      map[String(item.trading_symbol).trim().toUpperCase()] =
+        String(item.instrument_key).trim();
+    });
+    if (Object.keys(map).length < 100) {
+      throw new Error('instrument file contained too few NSE equities');
     }
     props.setProperty('UPSTOX_INSTRUMENT_MAP', JSON.stringify(map));
-    props.setProperty('UPSTOX_INSTRUMENT_MAP_VERSION', 'V3');
+    props.setProperty('UPSTOX_INSTRUMENT_MAP_VERSION', 'V4');
+    logLine('INFO', 'Upstox NSE instrument map loaded: ' +
+      Object.keys(map).length + ' equities');
   } catch (e) {
     logLine('ERROR', 'Upstox instrument master failed: ' + e);
   }

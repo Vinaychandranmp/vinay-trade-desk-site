@@ -314,6 +314,12 @@ actual error message where available, and rebuilds the cached instrument map
 under a new V3 cache version. Missing instrument keys now report a direct mapping
 error instead of generating invalid `NSE_EQ|SYMBOL` requests.
 
+The first V3 repair revealed that the map loader still downloaded Upstox's
+deprecated `NSE.csv.gz` file, resulting in an empty map and `Upstox instrument
+key not found` for every stock. Updated the loader to use the current
+`NSE.json.gz` BOD instrument file, filter `NSE_EQ` entries, cache the new map
+as V4, and log the equity count after a successful refresh.
+
 ## Settings Sheet Repair
 
 `apps-script/Setup.gs` was updated so that running `setupTradingAssistant`

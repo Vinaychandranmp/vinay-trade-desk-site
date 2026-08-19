@@ -234,8 +234,8 @@ var DEFAULT_UNIVERSE_ = [
 ];
 
 var DEFAULT_SETTINGS_ = [
-  ['PROVIDER', 'YAHOO',
-   'YAHOO (free, ~15 min delay) | DHAN | UPSTOX | KITE (near-live, needs daily login)'],
+  ['PROVIDER', 'UPSTOX',
+   'UPSTOX (broker feed, requires UPSTOX_ACCESS_TOKEN) | YAHOO (delayed fallback) | DHAN | KITE'],
   ['DASHBOARD_CACHE_SECONDS', 45,
    'Cache duration for dashboard scans; use 45 seconds with a live broker feed'],
   ['LIVE_REFRESH_SECONDS', 60,

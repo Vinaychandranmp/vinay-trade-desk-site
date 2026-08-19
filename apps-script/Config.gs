@@ -27,7 +27,7 @@ var CONFIG = {
   //   'KITE'   -> Kite Connect API, near-live REST scans. Needs daily login.
   // Change with: Trading Assistant > Settings, or edit Settings sheet.
   // ---------------------------------------------------------------
-  PROVIDER: 'YAHOO',
+  PROVIDER: 'UPSTOX',
 
   // NSE symbol suffix used by Yahoo Finance
   YAHOO_SUFFIX: '.NS',

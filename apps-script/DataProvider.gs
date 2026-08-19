@@ -59,9 +59,13 @@ function fetchIntradayBatch(symbols) {
  * delayed Yahoo fallback as though it were a live broker connection.
  */
 function providerStatus_() {
-  const selected = String(setting('PROVIDER', CONFIG.PROVIDER) || 'YAHOO')
+  const configured = String(setting('PROVIDER', CONFIG.PROVIDER) || 'YAHOO')
     .trim().toUpperCase();
   const props = PropertiesService.getScriptProperties();
+  const upstoxReady = !!props.getProperty('UPSTOX_ACCESS_TOKEN');
+  // Existing sheets may still contain PROVIDER=YAHOO. Prefer the broker feed
+  // once its token is configured, unless the user explicitly selects another broker.
+  const selected = configured === 'YAHOO' && upstoxReady ? 'UPSTOX' : configured;
 
   if (selected === 'DHAN') {
     const ready = !!props.getProperty('DHAN_ACCESS_TOKEN') &&
@@ -79,14 +83,16 @@ function providerStatus_() {
   }
 
   if (selected === 'UPSTOX') {
-    const ready = !!props.getProperty('UPSTOX_ACCESS_TOKEN');
+    const ready = upstoxReady;
     return {
       selected: selected,
       active: ready ? 'UPSTOX' : 'YAHOO',
       live: ready,
       credentialsReady: ready,
       note: ready
-        ? 'Upstox broker feed - refreshed from the broker on each scan'
+        ? (configured === 'YAHOO'
+          ? 'Upstox broker feed - activated from the configured Upstox token'
+          : 'Upstox broker feed - refreshed from the broker on each scan')
         : 'Upstox access token is missing - using delayed Yahoo Finance instead',
       marketContextNote: 'NIFTY context currently uses delayed Yahoo Finance data.'
     };

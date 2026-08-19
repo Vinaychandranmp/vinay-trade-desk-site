@@ -268,7 +268,7 @@ Edit values in the **Settings** sheet; they take effect within 5 minutes.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `PROVIDER` | `YAHOO` | `YAHOO` \| `DHAN` \| `UPSTOX` |
+| `PROVIDER` | `UPSTOX` | `UPSTOX` \| `YAHOO` \| `DHAN` \| `KITE`. Upstox requires `UPSTOX_ACCESS_TOKEN`; Yahoo is the delayed fallback. |
 | `CAPITAL` | `100000` | Paper capital used for position sizing |
 | `ALERTS_ENABLED` | `TRUE` | Email on strong setups |
 | `ALERT_MIN_SCORE` | `75` | Score that triggers an email |

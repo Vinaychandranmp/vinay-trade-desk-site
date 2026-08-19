@@ -291,6 +291,18 @@ on their existing Apps Script calls. The Cloudflare Function was also updated
 to explicitly follow Google's ContentService redirect and provide a meaningful
 content-type error if the upstream response is not JSON.
 
+## Upstox Default Activation
+
+The user connected Upstox but the dashboard still reported delayed Yahoo data.
+Updated `apps-script/Config.gs` and `apps-script/Setup.gs` so new setups default
+to `UPSTOX`. Updated `apps-script/DataProvider.gs` so an existing Settings sheet
+that still says `PROVIDER | YAHOO` automatically uses Upstox when the
+`UPSTOX_ACCESS_TOKEN` Script Property is present. The dashboard note now states
+that the broker feed was activated from the configured Upstox token. Yahoo stays
+the fallback only when no Upstox token is configured, or when another provider
+is explicitly selected. Updated `README.md` to reflect the new provider default
+and Yahoo fallback behaviour.
+
 ## Settings Sheet Repair
 
 `apps-script/Setup.gs` was updated so that running `setupTradingAssistant`

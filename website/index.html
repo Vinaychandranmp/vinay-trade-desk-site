@@ -3,9 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A private intraday trading signal workspace.">
+  <meta name="description" content="A private intraday and swing trading signal workspace.">
   <meta name="theme-color" content="#0d4145">
   <title>Vinay Trade Desk</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Trade Desk">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="preconnect" href="https://unpkg.com">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +20,7 @@
   <header class="site-header">
     <a class="brand" href="./" aria-label="Vinay Trade Desk home">
       <span class="brand-mark" aria-hidden="true">VT</span>
-      <span class="brand-copy"><strong data-brand-name>Vinay Trade Desk</strong><small>Intraday workspace</small></span>
+      <span class="brand-copy"><strong data-brand-name>Vinay Trade Desk</strong><small>Trading workspace</small></span>
     </a>
     <div class="header-status" aria-live="polite">
       <span class="status-dot" id="connectionDot"></span>
@@ -21,6 +28,7 @@
       <time id="indiaTime" aria-label="Current India time"></time>
     </div>
     <nav class="header-actions" aria-label="Dashboard actions">
+      <button class="button-link button-link--accent" id="installButton" type="button" hidden><i data-lucide="download" aria-hidden="true"></i>Install app</button>
       <button class="icon-button" id="refreshButton" type="button" aria-label="Rescan market" data-tooltip="Rescan market"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
       <a class="button-link" id="directDashboardLink" target="_blank" rel="noopener noreferrer">Full dashboard<i data-lucide="arrow-up-right" aria-hidden="true"></i></a>
     </nav>
@@ -47,16 +55,23 @@
           <div><dt>Scanned</dt><dd id="scannedCount">-</dd></div>
           <div><dt>Buy setups</dt><dd id="buyCount">-</dd></div>
           <div><dt>Sell setups</dt><dd id="sellCount">-</dd></div>
+          <div><dt>Swing buys</dt><dd id="swingBuyCount">-</dd></div>
+          <div><dt>News checks</dt><dd id="intelCount">-</dd></div>
         </dl>
       </section>
 
-      <section class="signal-toolbar" aria-label="Signal filters">
-        <div class="filter-group" role="group" aria-label="Filter signals">
-          <button class="filter-button active" type="button" data-filter="ACTIONABLE">Actionable</button>
-          <button class="filter-button" type="button" data-filter="BUY">Buy</button>
-          <button class="filter-button" type="button" data-filter="SELL">Sell</button>
-          <button class="filter-button" type="button" data-filter="ALL">All</button>
+      <section class="mode-toolbar" aria-label="Workspace mode">
+        <div class="mode-group" role="group" aria-label="Select trading workspace">
+          <button class="mode-button active" type="button" data-mode="INTRADAY">Intraday</button>
+          <button class="mode-button" type="button" data-mode="SWING">Swing</button>
+          <button class="mode-button" type="button" data-mode="INTELLIGENCE">Results &amp; news</button>
+          <button class="mode-button" type="button" data-mode="TRADES">My trades<span class="mode-count" id="tradesCount" hidden></span></button>
+          <button class="mode-button" type="button" data-mode="STOCKS">Stocks</button>
         </div>
+      </section>
+
+      <section class="signal-toolbar" aria-label="Signal filters">
+        <div class="filter-group" id="filterGroup" role="group" aria-label="Filter signals"></div>
         <p class="provider-note" id="providerNote">Loading market data</p>
       </section>
 
@@ -72,6 +87,82 @@
     <span>Signals are research prompts, not trading advice.</span><span class="footer-divider" aria-hidden="true"></span>
     <a id="footerDashboardLink" target="_blank" rel="noopener noreferrer">Paper trading and backtest</a>
   </footer>
+
+  <dialog class="sheet-dialog" id="tradeDialog" aria-labelledby="tradeDialogTitle">
+    <form class="dialog-form" id="tradeForm" novalidate>
+      <header class="dialog-head">
+        <div><p class="eyebrow" id="tradeDialogEyebrow">My trades</p><h2 id="tradeDialogTitle">Mark a trade</h2></div>
+        <button class="icon-button" type="button" data-close-dialog aria-label="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+      </header>
+      <div class="form-grid">
+        <label class="field field--wide">Symbol
+          <input name="symbol" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="e.g. TATASTEEL" required>
+        </label>
+        <fieldset class="field segmented">
+          <legend>Type</legend>
+          <label><input type="radio" name="type" value="INTRADAY" checked><span>Intraday</span></label>
+          <label><input type="radio" name="type" value="SWING"><span>Swing</span></label>
+        </fieldset>
+        <fieldset class="field segmented">
+          <legend>Side</legend>
+          <label><input type="radio" name="side" value="BUY" checked><span>Bought</span></label>
+          <label><input type="radio" name="side" value="SELL"><span>Short sold</span></label>
+        </fieldset>
+        <label class="field">Entry price (Rs)
+          <input name="entry" type="number" inputmode="decimal" step="0.05" min="0" required>
+        </label>
+        <label class="field">Quantity
+          <input name="qty" type="number" inputmode="numeric" step="1" min="1" required>
+        </label>
+        <label class="field">Target (Rs)
+          <input name="target" type="number" inputmode="decimal" step="0.05" min="0" required>
+        </label>
+        <label class="field"><span>Stop loss (Rs) <small>optional</small></span>
+          <input name="stopLoss" type="number" inputmode="decimal" step="0.05" min="0">
+        </label>
+        <label class="field field--wide"><span>Notes <small>optional</small></span>
+          <input name="notes" maxlength="300" autocomplete="off">
+        </label>
+      </div>
+      <p class="form-hint" id="tradeFormHint">You'll get a phone alert when the price reaches your target or stop loss.</p>
+      <p class="form-error" id="tradeFormError" role="alert" hidden></p>
+      <footer class="dialog-actions">
+        <button class="button-link" type="button" data-close-dialog>Cancel</button>
+        <button class="button-primary" type="submit" id="tradeFormSubmit">Save trade</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="sheet-dialog sheet-dialog--small" id="closeDialog" aria-labelledby="closeDialogTitle">
+    <form class="dialog-form" id="closeForm" novalidate>
+      <header class="dialog-head">
+        <div><p class="eyebrow">Close trade</p><h2 id="closeDialogTitle">Exit position</h2></div>
+        <button class="icon-button" type="button" data-close-dialog aria-label="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+      </header>
+      <label class="field">Exit price (Rs)
+        <input name="exitPrice" type="number" inputmode="decimal" step="0.05" min="0" required>
+      </label>
+      <p class="form-hint" id="closeFormHint"></p>
+      <p class="form-error" id="closeFormError" role="alert" hidden></p>
+      <footer class="dialog-actions">
+        <button class="button-link" type="button" data-close-dialog>Cancel</button>
+        <button class="button-primary" type="submit">Close trade</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="sheet-dialog sheet-dialog--small" id="confirmDialog" aria-labelledby="confirmDialogTitle">
+    <form class="dialog-form" method="dialog">
+      <h2 id="confirmDialogTitle">Are you sure?</h2>
+      <p class="form-hint" id="confirmDialogText"></p>
+      <footer class="dialog-actions">
+        <button class="button-link" value="cancel">Cancel</button>
+        <button class="button-danger" value="confirm" id="confirmDialogOk">Delete</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
   <script src="site-config.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>

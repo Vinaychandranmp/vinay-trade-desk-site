@@ -3,19 +3,19 @@
  *
  *   NSE/BSE  ->  market-data provider  ->  Apps Script  ->  Signals
  *
- * Why not scrape NSE directly?
- *   www.nseindia.com rejects UrlFetchApp. It requires a browser TLS
- *   fingerprint plus a cookie handshake, and returns 401/403 to Apps
- *   Script. Anything you read online claiming otherwise stopped
- *   working years ago. Do not build on it.
+ * NSE public pages are useful, but not a complete intraday candle feed.
+ * The official licensed data products are separate paid feeds. This app can
+ * query public NSE quote pages for current price/volume context, then keeps
+ * the candle engine pluggable so RSI/MACD/VWAP have enough history.
  *
  * What actually works from Apps Script:
- *   YAHOO  - query1.finance.yahoo.com chart API. Real NSE OHLCV,
- *            5m and 1d candles, no API key, no signup.
- *            ~15 minute delay on intraday. Good enough to build,
- *            backtest and paper-trade the whole strategy.
- *   DHAN   - real-time, free API for account holders.
- *   UPSTOX - real-time, free API for account holders.
+ *   NSE_PUBLIC - NSE public quote endpoint for LTP/volume; uses Yahoo
+ *                candles as a free technical-history fallback.
+ *   YAHOO      - query1.finance.yahoo.com chart API. Real NSE OHLCV,
+ *                5m and 1d candles, no API key, no signup.
+ *                ~15 minute delay on intraday.
+ *   DHAN       - real-time, free API for account holders.
+ *   UPSTOX     - real-time, free API for account holders.
  *
  * Every provider returns the SAME normalised shape, so the scanner,
  * risk engine and dashboard never change when you upgrade the feed:
@@ -46,6 +46,8 @@ function fetchIntradayBatch(symbols) {
 
   const provider = providerStatus_().active;
   switch (provider) {
+    case 'NSE_PUBLIC':
+      return OfficialPublicProvider_.intradayBatch(symbols);
     case 'DHAN':   return DhanProvider_.intradayBatch(symbols);
     case 'UPSTOX': return UpstoxProvider_.intradayBatch(symbols);
     case 'KITE':   return KiteProvider_.intradayBatch(symbols);
@@ -56,7 +58,7 @@ function fetchIntradayBatch(symbols) {
 
 /**
  * Resolves the feed that will really be used. This avoids presenting a
- * delayed Yahoo fallback as though it were a live broker connection.
+ * public/fallback feed as though it were a live broker connection.
  */
 function providerStatus_() {
   const configured = String(setting('PROVIDER', CONFIG.PROVIDER) || 'YAHOO')
@@ -72,12 +74,12 @@ function providerStatus_() {
                   !!props.getProperty('DHAN_CLIENT_ID');
     return {
       selected: selected,
-      active: ready ? 'DHAN' : 'YAHOO',
+      active: ready ? 'DHAN' : 'NSE_PUBLIC',
       live: ready,
       credentialsReady: ready,
       note: ready
         ? 'Dhan broker feed - refreshed from the broker on each scan'
-        : 'Dhan credentials are missing - using delayed Yahoo Finance instead',
+        : 'Dhan credentials are missing - using NSE public quote + Yahoo candles fallback',
       marketContextNote: 'NIFTY context currently uses delayed Yahoo Finance data.'
     };
   }
@@ -86,20 +88,31 @@ function providerStatus_() {
     const ready = upstoxReady;
     return {
       selected: selected,
-      active: ready ? 'UPSTOX' : 'YAHOO',
+      active: ready ? 'UPSTOX' : 'NSE_PUBLIC',
       live: ready,
       credentialsReady: ready,
       note: ready
         ? (configured === 'YAHOO'
           ? 'Upstox broker feed - activated from the configured Upstox token'
           : 'Upstox broker feed - refreshed from the broker on each scan')
-        : 'Upstox access token is missing - using delayed Yahoo Finance instead',
+        : 'Upstox access token is missing - using NSE public quote + Yahoo candles fallback',
       marketContextNote: 'NIFTY context currently uses delayed Yahoo Finance data.'
     };
   }
 
   if (selected === 'KITE') {
     return kiteConnectionStatus_();
+  }
+
+  if (selected === 'NSE_PUBLIC' || selected === 'OFFICIAL') {
+    return {
+      selected: selected,
+      active: 'NSE_PUBLIC',
+      live: false,
+      credentialsReady: true,
+      note: 'NSE public quote + Yahoo candle fallback for indicators',
+      marketContextNote: 'NIFTY context uses delayed Yahoo Finance candles.'
+    };
   }
 
   return {
@@ -173,6 +186,364 @@ function fetchIndex(indexSymbol) {
 }
 
 // =====================================================================
+// NSE public quote provider + free candle fallback
+// =====================================================================
+
+var OfficialPublicProvider_ = {
+
+  intradayBatch: function (symbols) {
+    const candleSeries = YahooProvider_.batch(
+      symbols, CONFIG.INTRADAY_INTERVAL, CONFIG.INTRADAY_RANGE);
+    const quotes = this.quoteBatch(symbols);
+    const out = {};
+
+    (symbols || []).forEach(function (symbol) {
+      const series = candleSeries[symbol] || {
+        symbol: symbol, ok: false, error: 'no candle data', bars: []
+      };
+      const quote = quotes[symbol];
+
+      if (series.ok) {
+        const merged = Object.assign({}, series);
+        if (quote && quote.ok) {
+          if (quote.ltp != null) merged.ltp = quote.ltp;
+          if (quote.prevClose != null) merged.prevClose = quote.prevClose;
+          if (quote.totalTradedVolume != null) {
+            merged.totalTradedVolume = quote.totalTradedVolume;
+          }
+          merged.source = 'NSE public quote + Yahoo candles';
+          merged.quoteProvider = 'NSE_PUBLIC';
+          merged.quoteTimestamp = quote.timestamp || '';
+        } else {
+          merged.source = 'Yahoo candle fallback';
+          merged.quoteError = quote && quote.error ? quote.error : '';
+        }
+        out[symbol] = merged;
+        return;
+      }
+
+      if (quote && quote.ok) {
+        out[symbol] = {
+          symbol: symbol,
+          ok: false,
+          ltp: quote.ltp,
+          prevClose: quote.prevClose,
+          totalTradedVolume: quote.totalTradedVolume,
+          source: 'NSE public quote',
+          quoteProvider: 'NSE_PUBLIC',
+          error: 'NSE quote available but multi-day candles unavailable',
+          bars: []
+        };
+        return;
+      }
+
+      out[symbol] = series;
+    });
+
+    return out;
+  },
+
+  quoteBatch: function (symbols) {
+    const out = cachedNseQuoteBatch_(symbols);
+    const mode = nsePublicQuoteMode_();
+    if (mode === 'OFF' || mode === 'CACHE_ONLY') {
+      (symbols || []).forEach(function (symbol) {
+        if (!out[symbol]) {
+          out[symbol] = {
+            symbol: symbol,
+            ok: false,
+            provider: 'NSE_PUBLIC',
+            source: 'NSE public quote',
+            error: mode === 'OFF'
+              ? 'live NSE quote fetch disabled'
+              : 'no cached NSE quote; live fetch skipped'
+          };
+        }
+      });
+      return out;
+    }
+
+    const live = this.indexQuoteBatch(symbols);
+    Object.keys(live).forEach(function (symbol) {
+      out[symbol] = live[symbol];
+    });
+    const size = Math.max(1, Math.min(10, CONFIG.FETCH_BATCH_SIZE || 10));
+    const cookie = nseCookie_();
+    const missing = (symbols || []).filter(function (symbol) {
+      return !out[symbol];
+    });
+    const extraLimit = nsePublicExtraQuoteLimit_();
+    const fetchSymbols = missing.slice(0, extraLimit);
+
+    missing.slice(extraLimit).forEach(function (symbol) {
+      out[symbol] = {
+        symbol: symbol,
+        ok: false,
+        provider: 'NSE_PUBLIC',
+        source: 'NSE public quote',
+        error: 'not found in NSE index snapshot; individual quote skipped'
+      };
+    });
+
+    for (let i = 0; i < fetchSymbols.length; i += size) {
+      const chunk = fetchSymbols.slice(i, i + size);
+      const requests = chunk.map(function (symbol) {
+        return {
+          url: OfficialPublicProvider_.quoteUrl(symbol),
+          method: 'get',
+          muteHttpExceptions: true,
+          followRedirects: true,
+          headers: nseHeaders_(cookie, symbol)
+        };
+      });
+
+      let responses;
+      try {
+        responses = UrlFetchApp.fetchAll(requests);
+      } catch (e) {
+        chunk.forEach(function (symbol) {
+          out[symbol] = { symbol: symbol, ok: false, error: String(e) };
+        });
+        continue;
+      }
+
+      responses.forEach(function (resp, k) {
+        out[chunk[k]] = OfficialPublicProvider_.parseQuote(chunk[k], resp);
+      });
+    }
+
+    cacheNseQuotes_(out);
+    return out;
+  },
+
+  indexQuoteBatch: function (symbols) {
+    const out = {};
+    const wanted = {};
+    (symbols || []).forEach(function (symbol) {
+      wanted[cleanSymbol_(symbol)] = symbol;
+    });
+    const cookie = nseCookie_();
+    const indexes = ['NIFTY 50', 'NIFTY NEXT 50'];
+    const requests = indexes.map(function (indexName) {
+      return {
+        url: OfficialPublicProvider_.indexUrl(indexName),
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: true,
+        headers: nseHeaders_(cookie, '')
+      };
+    });
+
+    let responses;
+    try {
+      responses = UrlFetchApp.fetchAll(requests);
+    } catch (e) {
+      logLine('WARN', 'NSE index quote snapshot failed: ' + e);
+      return out;
+    }
+
+    responses.forEach(function (resp) {
+      try {
+        if (resp.getResponseCode() !== 200) return;
+        const json = JSON.parse(resp.getContentText());
+        const rows = Array.isArray(json.data) ? json.data : [];
+        rows.forEach(function (row) {
+          const clean = cleanSymbol_(row.symbol);
+          const original = wanted[clean];
+          if (!original) return;
+          out[original] = quoteFromNseRow_(original, row,
+            'NSE public index snapshot');
+        });
+      } catch (e) {
+        logLine('WARN', 'NSE index quote parse failed: ' + e);
+      }
+    });
+
+    return out;
+  },
+
+  quoteUrl: function (symbol) {
+    return 'https://www.nseindia.com/api/quote-equity?symbol=' +
+      encodeURIComponent(cleanSymbol_(symbol));
+  },
+
+  indexUrl: function (indexName) {
+    return 'https://www.nseindia.com/api/equity-stockIndices?index=' +
+      encodeURIComponent(indexName);
+  },
+
+  parseQuote: function (symbol, resp) {
+    const fail = function (msg) {
+      return { symbol: symbol, ok: false, provider: 'NSE_PUBLIC',
+        source: 'NSE public quote', error: msg };
+    };
+
+    try {
+      if (resp.getResponseCode() !== 200) {
+        return fail('HTTP ' + resp.getResponseCode());
+      }
+      const json = JSON.parse(resp.getContentText());
+      const price = json.priceInfo || {};
+      const trade = json.securityWiseDP || {};
+      const marketDept = json.marketDeptOrderBook || {};
+      const tradeInfo = marketDept.tradeInfo || {};
+      const preOpen = json.preOpenMarket || {};
+      const quote = quoteFromNseRow_(symbol, {
+        lastPrice: price.lastPrice,
+        previousClose: price.previousClose,
+        totalTradedVolume: firstNumber_([
+          trade.totalTradedVolume,
+          tradeInfo.totalTradedVolume,
+          preOpen.totalTradedVolume
+        ]),
+        vwap: firstNumber_([price.vwap, trade.vwap]),
+        upperCP: price.upperCP,
+        lowerCP: price.lowerCP,
+        lastUpdateTime: price.lastUpdateTime || json.lastUpdateTime
+      }, 'NSE public quote');
+
+      if (quote.ltp == null && quote.prevClose == null &&
+          quote.totalTradedVolume == null) {
+        return fail('no recognised quote fields');
+      }
+
+      return quote;
+    } catch (e) {
+      return fail(String(e));
+    }
+  }
+};
+
+function quoteFromNseRow_(symbol, row, source) {
+  return {
+    symbol: symbol,
+    ok: true,
+    provider: 'NSE_PUBLIC',
+    source: source || 'NSE public quote',
+    ltp: numberOrNull_(row.lastPrice),
+    prevClose: numberOrNull_(row.previousClose),
+    totalTradedVolume: numberOrNull_(row.totalTradedVolume),
+    vwap: numberOrNull_(row.vwap),
+    upperCircuit: numberOrNull_(row.upperCP),
+    lowerCircuit: numberOrNull_(row.lowerCP),
+    timestamp: String(row.lastUpdateTime || row.metaTime || '')
+  };
+}
+
+function nsePublicQuoteMode_() {
+  const mode = String(setting('NSE_PUBLIC_QUOTE_MODE',
+    CONFIG.NSE_PUBLIC_QUOTE_MODE || 'CACHE_ONLY') || 'CACHE_ONLY')
+    .trim().toUpperCase();
+  if (mode === 'LIVE' || mode === 'OFF') return mode;
+  return 'CACHE_ONLY';
+}
+
+function cachedNseQuoteBatch_(symbols) {
+  const cache = CacheService.getScriptCache();
+  const out = {};
+  (symbols || []).forEach(function (symbol) {
+    const hit = cache.get('nse_quote_' + cleanSymbol_(symbol));
+    if (!hit) return;
+    try {
+      out[symbol] = JSON.parse(hit);
+    } catch (e) { /* ignore bad cache */ }
+  });
+  return out;
+}
+
+function cacheNseQuotes_(quotes) {
+  const cache = CacheService.getScriptCache();
+  const ttl = nsePublicQuoteCacheSeconds_();
+  Object.keys(quotes || {}).forEach(function (symbol) {
+    const quote = quotes[symbol];
+    if (!quote || !quote.ok) return;
+    try {
+      cache.put('nse_quote_' + cleanSymbol_(symbol),
+        JSON.stringify(quote), ttl);
+    } catch (e) { /* cache is optional */ }
+  });
+}
+
+function nsePublicQuoteCacheSeconds_() {
+  let seconds = Number(setting('NSE_PUBLIC_QUOTE_CACHE_SECONDS',
+    CONFIG.NSE_PUBLIC_QUOTE_CACHE_SECONDS || 60));
+  if (!isFinite(seconds)) seconds = 60;
+  return Math.max(30, Math.min(600, Math.round(seconds)));
+}
+
+function nsePublicExtraQuoteLimit_() {
+  let limit = Number(setting('NSE_PUBLIC_EXTRA_QUOTE_LIMIT',
+    CONFIG.NSE_PUBLIC_EXTRA_QUOTE_LIMIT || 6));
+  if (!isFinite(limit)) limit = 6;
+  return Math.max(0, Math.min(20, Math.round(limit)));
+}
+
+function nseCookie_() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('nse_public_cookie');
+  if (hit) return hit;
+
+  try {
+    const resp = UrlFetchApp.fetch('https://www.nseindia.com/', {
+      method: 'get',
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+          'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-IN,en;q=0.9'
+      }
+    });
+    const headers = resp.getAllHeaders ? resp.getAllHeaders() : {};
+    const raw = headers['Set-Cookie'] || headers['set-cookie'] || '';
+    const cookie = cookieHeaderFromSetCookie_(raw);
+    if (cookie) cache.put('nse_public_cookie', cookie, 300);
+    return cookie;
+  } catch (e) {
+    logLine('WARN', 'NSE public cookie fetch failed: ' + e);
+    return '';
+  }
+}
+
+function nseHeaders_(cookie, symbol) {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+      'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36',
+    'Accept': 'application/json,text/plain,*/*',
+    'Accept-Language': 'en-IN,en;q=0.9',
+    'Referer': 'https://www.nseindia.com/get-quotes/equity?symbol=' +
+      encodeURIComponent(cleanSymbol_(symbol))
+  };
+  if (cookie) headers.Cookie = cookie;
+  return headers;
+}
+
+function cookieHeaderFromSetCookie_(raw) {
+  if (!raw) return '';
+  const parts = Array.isArray(raw)
+    ? raw
+    : String(raw).split(/,(?=[^;,]+=)/);
+  return parts.map(function (item) {
+    return String(item).split(';')[0].trim();
+  }).filter(Boolean).join('; ');
+}
+
+function firstNumber_(values) {
+  for (let i = 0; i < values.length; i++) {
+    const n = numberOrNull_(values[i]);
+    if (n != null) return n;
+  }
+  return null;
+}
+
+function numberOrNull_(value) {
+  if (value == null || value === '') return null;
+  const n = Number(String(value).replace(/,/g, ''));
+  return isFinite(n) ? n : null;
+}
+
+// =====================================================================
 // Yahoo Finance provider
 // =====================================================================
 
@@ -206,42 +577,58 @@ var YahooProvider_ = {
     const size = CONFIG.FETCH_BATCH_SIZE;
 
     for (let i = 0; i < symbols.length; i += size) {
-      const chunk = symbols.slice(i, i + size);
+      YahooProvider_.fetchChunk_(symbols.slice(i, i + size), interval, range,
+        isIndex, out);
+    }
 
-      const requests = chunk.map(function (s) {
-        return {
-          url: YahooProvider_.url(s, interval, range, isIndex),
-          method: 'get',
-          muteHttpExceptions: true,
-          followRedirects: true,
-          headers: {
-            // Yahoo returns 429/403 to the default Apps Script UA.
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
-                          'AppleWebKit/537.36 (KHTML, like Gecko) ' +
-                          'Chrome/122.0 Safari/537.36',
-            'Accept': 'application/json,text/plain,*/*',
-            'Accept-Language': 'en-US,en;q=0.9'
-          }
-        };
-      });
-
-      let responses;
-      try {
-        responses = UrlFetchApp.fetchAll(requests);
-      } catch (e) {
-        logLine('ERROR', 'fetchAll failed: ' + e);
-        chunk.forEach(function (s) {
-          out[s] = { symbol: s, ok: false, error: String(e), bars: [] };
-        });
-        continue;
-      }
-
-      responses.forEach(function (resp, k) {
-        out[chunk[k]] = YahooProvider_.parse(chunk[k], resp);
-      });
+    // Yahoo intermittently rate-limits a handful of requests inside an
+    // otherwise-successful concurrent batch. A short backoff and a single
+    // retry recovers most of these instead of dropping the symbol for the
+    // whole scan.
+    const retryable = symbols.filter(function (s) {
+      return out[s] && !out[s].ok &&
+        /^HTTP (429|5\d\d)/.test(out[s].error || '');
+    });
+    if (retryable.length) {
+      Utilities.sleep(800);
+      YahooProvider_.fetchChunk_(retryable, interval, range, isIndex, out);
     }
 
     return out;
+  },
+
+  fetchChunk_: function (chunk, interval, range, isIndex, out) {
+    const requests = chunk.map(function (s) {
+      return {
+        url: YahooProvider_.url(s, interval, range, isIndex),
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: true,
+        headers: {
+          // Yahoo returns 429/403 to the default Apps Script UA.
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+                        'AppleWebKit/537.36 (KHTML, like Gecko) ' +
+                        'Chrome/122.0 Safari/537.36',
+          'Accept': 'application/json,text/plain,*/*',
+          'Accept-Language': 'en-US,en;q=0.9'
+        }
+      };
+    });
+
+    let responses;
+    try {
+      responses = UrlFetchApp.fetchAll(requests);
+    } catch (e) {
+      logLine('ERROR', 'fetchAll failed: ' + e);
+      chunk.forEach(function (s) {
+        out[s] = { symbol: s, ok: false, error: String(e), bars: [] };
+      });
+      return;
+    }
+
+    responses.forEach(function (resp, k) {
+      out[chunk[k]] = YahooProvider_.parse(chunk[k], resp);
+    });
   },
 
   parse: function (symbol, resp) {
@@ -294,6 +681,7 @@ var YahooProvider_ = {
                : (meta.previousClose != null ? meta.previousClose : null),
         currency: meta.currency || 'INR',
         exchange: meta.exchangeName || 'NSI',
+        name: String(meta.longName || meta.shortName || '').trim(),
         bars: bars
       };
 
@@ -390,9 +778,9 @@ var DhanProvider_ = {
 
 function getDhanSecurityMap_() {
   const props = PropertiesService.getScriptProperties();
-  const cached = props.getProperty('DHAN_SECURITY_MAP');
-  if (cached) {
-    try { return JSON.parse(cached); } catch (e) { /* rebuild */ }
+  const cachedText = getChunkedProperty_(props, 'DHAN_SECURITY_MAP', 'V2');
+  if (cachedText) {
+    try { return JSON.parse(cachedText); } catch (e) { /* rebuild */ }
   }
 
   const map = {};
@@ -413,11 +801,57 @@ function getDhanSecurityMap_() {
       if (iSer !== -1 && r[iSer] && r[iSer].trim() !== 'EQ') continue;
       map[String(r[iSym]).trim()] = String(r[iId]).trim();
     }
-    props.setProperty('DHAN_SECURITY_MAP', JSON.stringify(map));
+    setChunkedProperty_(props, 'DHAN_SECURITY_MAP', JSON.stringify(map), 'V2');
   } catch (e) {
     logLine('ERROR', 'Dhan scrip master failed: ' + e);
   }
   return map;
+}
+
+// ---------------------------------------------------------------------
+// PropertiesService caps every value at 9KB, but the Dhan/Upstox
+// instrument maps run into the hundreds of KB. Without chunking,
+// setProperty() on the full map throws on every call — silently, since
+// callers wrap it in try/catch — so the "cache" never actually persists
+// and every scan re-downloads and re-parses the whole instrument file.
+// ---------------------------------------------------------------------
+var PROPERTY_CHUNK_SIZE_ = 8000;
+
+function setChunkedProperty_(props, baseKey, text, version) {
+  clearChunkedProperty_(props, baseKey);
+  const chunks = [];
+  for (let i = 0; i < text.length; i += PROPERTY_CHUNK_SIZE_) {
+    chunks.push(text.slice(i, i + PROPERTY_CHUNK_SIZE_));
+  }
+  const values = {};
+  values[baseKey + '_VERSION'] = version;
+  values[baseKey + '_CHUNKS'] = String(chunks.length);
+  chunks.forEach(function (chunk, i) {
+    values[baseKey + '_' + i] = chunk;
+  });
+  props.setProperties(values);
+}
+
+function getChunkedProperty_(props, baseKey, version) {
+  if (props.getProperty(baseKey + '_VERSION') !== version) return null;
+  const count = Number(props.getProperty(baseKey + '_CHUNKS'));
+  if (!isFinite(count) || count <= 0) return null;
+  const parts = [];
+  for (let i = 0; i < count; i++) {
+    const part = props.getProperty(baseKey + '_' + i);
+    if (part == null) return null;
+    parts.push(part);
+  }
+  return parts.join('');
+}
+
+function clearChunkedProperty_(props, baseKey) {
+  const count = Number(props.getProperty(baseKey + '_CHUNKS'));
+  if (isFinite(count) && count > 0) {
+    for (let i = 0; i < count; i++) props.deleteProperty(baseKey + '_' + i);
+  }
+  props.deleteProperty(baseKey + '_CHUNKS');
+  props.deleteProperty(baseKey + '_VERSION');
 }
 
 // =====================================================================
@@ -508,10 +942,15 @@ var UpstoxProvider_ = {
 
 function getUpstoxInstrumentMap_() {
   const props = PropertiesService.getScriptProperties();
-  const cached = props.getProperty('UPSTOX_INSTRUMENT_MAP');
-  const cacheVersion = props.getProperty('UPSTOX_INSTRUMENT_MAP_VERSION');
-  if (cached && cacheVersion === 'V4') {
-    try { return JSON.parse(cached); } catch (e) { /* rebuild */ }
+  // V4 was stored as a single oversized property value and never actually
+  // persisted (see setChunkedProperty_ above) — clear it so it doesn't
+  // linger as dead state, then rebuild under the chunked V5 scheme.
+  props.deleteProperty('UPSTOX_INSTRUMENT_MAP');
+  props.deleteProperty('UPSTOX_INSTRUMENT_MAP_VERSION');
+
+  const cachedText = getChunkedProperty_(props, 'UPSTOX_INSTRUMENT_MAP', 'V5');
+  if (cachedText) {
+    try { return JSON.parse(cachedText); } catch (e) { /* rebuild */ }
   }
   const map = {};
   try {
@@ -535,8 +974,7 @@ function getUpstoxInstrumentMap_() {
     if (Object.keys(map).length < 100) {
       throw new Error('instrument file contained too few NSE equities');
     }
-    props.setProperty('UPSTOX_INSTRUMENT_MAP', JSON.stringify(map));
-    props.setProperty('UPSTOX_INSTRUMENT_MAP_VERSION', 'V4');
+    setChunkedProperty_(props, 'UPSTOX_INSTRUMENT_MAP', JSON.stringify(map), 'V5');
     logLine('INFO', 'Upstox NSE instrument map loaded: ' +
       Object.keys(map).length + ' equities');
   } catch (e) {

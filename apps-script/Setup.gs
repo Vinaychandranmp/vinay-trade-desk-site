@@ -12,13 +12,25 @@ function onOpen() {
     .addItem('⚙️  Setup / repair sheets', 'setupTradingAssistant')
     .addSeparator()
     .addItem('🔍  Run scan now', 'menuRunScan')
+    .addItem('Refresh dashboard cache', 'menuRefreshDashboardCache')
     .addItem('📊  Run backtest (10 stocks)', 'menuBacktest')
     .addItem('🔄  Update paper trades', 'menuUpdatePaper')
     .addSeparator()
     .addItem('🔌  Test data connection', 'menuTestConnection')
+    .addItem('Dashboard diagnostics', 'menuDashboardDiagnostics')
+    .addItem('Test financial status', 'menuTestFinancialStatus')
+    .addItem('Refresh company intelligence', 'menuRefreshIntelligence')
     .addItem('⏰  Install auto triggers', 'installTriggers')
     .addItem('🛑  Remove auto triggers', 'removeTriggers')
     .addSeparator()
+    .addSubMenu(SpreadsheetApp.getUi().createMenu('📱  Phone app & alerts')
+      .addItem('🔑  Show app access key', 'menuShowAccessKey')
+      .addItem('Reset app access key', 'menuResetAccessKey')
+      .addSeparator()
+      .addItem('Connect Firebase push', 'menuConnectFirebasePush')
+      .addItem('Connect Telegram alerts', 'menuConnectTelegram')
+      .addItem('Send test phone alert', 'menuSendTestPhoneAlert')
+      .addItem('Check my trades now', 'menuCheckMyTrades'))
     .addItem('🌐  Show web app URL', 'menuShowUrl')
     .addToUi();
 }
@@ -53,6 +65,9 @@ function setupTradingAssistant() {
 
   createSheet_(ss, CONFIG.SHEETS.LOG, ['Timestamp', 'Level', 'Message'], []);
 
+  createSheet_(ss, CONFIG.SHEETS.MY_TRADES, MT_HEADER_, []);
+  getOrCreateAppAccessKey_();
+
   // Delete the default "Sheet1" if it is still empty.
   const def = ss.getSheetByName('Sheet1');
   if (def && def.getLastRow() === 0 && ss.getSheets().length > 1) {
@@ -63,9 +78,10 @@ function setupTradingAssistant() {
 
   const msg = 'Setup complete.\n\n' +
     'Sheets created: Stocks, Signals, PaperTrades, Backtest, ' +
-    'Settings, Log.\n' +
+    'Settings, Log, MyTrades.\n' +
     DEFAULT_UNIVERSE_.length + ' NSE stocks seeded.\n\n' +
-    'Next: menu > Test data connection.';
+    'Next: menu > Test data connection.\n' +
+    'Phone app: menu > Phone app & alerts > Show app access key.';
   Logger.log(msg);
   return msg;
 }
@@ -128,6 +144,46 @@ function repairSettings_(sheet) {
     sheet.getRange(sheet.getLastRow() + 1, 1, missing.length,
       missing[0].length).setValues(missing);
   }
+
+  migrateFreeSourceDefaults_(sheet);
+}
+
+function migrateFreeSourceDefaults_(sheet) {
+  if (!sheet || sheet.getLastRow() < 2) return;
+
+  const props = PropertiesService.getScriptProperties();
+  const range = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2);
+  const rows = range.getValues();
+  let changed = false;
+
+  rows.forEach(function (row) {
+    const key = String(row[0] || '').trim();
+    const value = String(row[1] || '').trim().toUpperCase();
+    if (key === 'PROVIDER' && value === 'UPSTOX' &&
+        !props.getProperty('UPSTOX_ACCESS_TOKEN')) {
+      row[1] = 'NSE_PUBLIC';
+      changed = true;
+    }
+    if (key === 'DASHBOARD_SCAN_LIMIT' && Number(row[1]) === 5) {
+      // 5 was the old hard-coded default that silently capped the web
+      // dashboard far below a typical Stocks sheet size. Existing installs
+      // still sitting on that default pick up the new, higher one.
+      row[1] = CONFIG.DASHBOARD_SCAN_LIMIT;
+      changed = true;
+    }
+    if (key === 'FINANCIAL_STATUS_PROVIDER' && value === 'REUTERS' &&
+        !props.getProperty('REUTERS_FINANCIALS_ENDPOINT')) {
+      row[1] = 'SCREENER';
+      changed = true;
+    }
+    if (key === 'DASHBOARD_INTELLIGENCE_LIMIT' &&
+        Number(row[1]) > CONFIG.INTELLIGENCE_LIMIT) {
+      row[1] = CONFIG.INTELLIGENCE_LIMIT;
+      changed = true;
+    }
+  });
+
+  if (changed) range.setValues(rows);
 }
 
 function repairStaleSymbols_(sheet) {
@@ -234,12 +290,16 @@ var DEFAULT_UNIVERSE_ = [
 ];
 
 var DEFAULT_SETTINGS_ = [
-  ['PROVIDER', 'UPSTOX',
-   'UPSTOX (broker feed, requires UPSTOX_ACCESS_TOKEN) | YAHOO (delayed fallback) | DHAN | KITE'],
+  ['PROVIDER', 'NSE_PUBLIC',
+   'NSE_PUBLIC quote + Yahoo candles fallback | YAHOO | UPSTOX | DHAN | KITE'],
   ['DASHBOARD_CACHE_SECONDS', 45,
    'Cache duration for dashboard scans; use 45 seconds with a live broker feed'],
+  ['DASHBOARD_CLOSED_CACHE_SECONDS', 21600,
+   'Cache duration for after-hours dashboard snapshots; max 21600 seconds'],
   ['LIVE_REFRESH_SECONDS', 60,
    'Automatic dashboard refresh while the market is open; minimum 30 seconds'],
+  ['DASHBOARD_SCAN_LIMIT', 40,
+   'Max enabled stocks scanned by the web dashboard (3-60); menu scans always scan all'],
   ['CAPITAL', 100000,
    'Paper capital used for position sizing'],
   ['ALERTS_ENABLED', 'TRUE',
@@ -248,6 +308,10 @@ var DEFAULT_SETTINGS_ = [
    'Minimum score that triggers an email alert'],
   ['ALERT_EMAIL', '',
    'Leave blank to use the account running the script'],
+  ['TRADE_ALERT_EMAIL', 'TRUE',
+   'Also email target / stop-loss alerts for My trades (push and Telegram are set up from the menu)'],
+  ['TRADE_CHECK_MINUTES', 1,
+   'How often My trades are checked in market hours: 1, 5, 10, 15 or 30 minutes (re-run Install auto triggers after changing)'],
   ['AUTO_PAPER_TRADE', 'FALSE',
    'Automatically book paper trades on strong signals'],
   ['AUTO_PAPER_MIN_SCORE', 78,
@@ -255,7 +319,43 @@ var DEFAULT_SETTINGS_ = [
   ['MAX_OPEN_POSITIONS', 5,
    'Cap on simultaneous open paper positions'],
   ['DASHBOARD_MIN_SCORE', 0,
-   'Hide results below this score on the dashboard']
+   'Hide intraday results below this score on the dashboard'],
+  ['SWING_MIN_SCORE', 0,
+   'Hide swing setups below this score on the dashboard'],
+  ['SWING_MAX_PRICE', 0,
+   'Exclude swing setups priced above this (e.g. 500); 0 = no cap'],
+  ['DASHBOARD_INTELLIGENCE_LIMIT', 8,
+   'Top symbols enriched with company results and recent news per scan'],
+  ['DASHBOARD_INTELLIGENCE_MODE', 'CACHE_ONLY',
+   'Dashboard loads use cached intelligence; use Refresh company intelligence for live news/results'],
+  ['NSE_PUBLIC_EXTRA_QUOTE_LIMIT', 6,
+   'Individual NSE quote calls for symbols missing from the NIFTY index snapshot'],
+  ['NSE_PUBLIC_QUOTE_MODE', 'CACHE_ONLY',
+   'CACHE_ONLY uses cached NSE quotes; LIVE fetches public NSE quotes during scans'],
+  ['NSE_PUBLIC_QUOTE_CACHE_SECONDS', 60,
+   'How long to cache public NSE quote snapshots'],
+  ['CORPORATE_ANNOUNCEMENT_LIMIT', 6,
+   'Top symbols checked for NSE public corporate announcements per scan'],
+  ['FINANCIAL_STATUS_PROVIDER', 'SCREENER',
+   'SCREENER for free public fundamentals; REUTERS remains optional paid integration'],
+  ['FINANCIAL_FALLBACK_PROVIDER', 'YAHOO',
+   'YAHOO keeps result checks working when Screener/Reuters is unavailable; blank disables fallback'],
+  ['SCREENER_MODE', 'CONSOLIDATED',
+   'CONSOLIDATED tries Screener consolidated company page first, then standalone'],
+  ['NEWS_PROVIDER', 'GOOGLE_NEWS',
+   'GOOGLE_NEWS uses Google News RSS with Moneycontrol/ET-biased searches'],
+  ['GOOGLE_NEWS_DAYS', 7,
+   'Recent-news lookback window used in Google News RSS queries'],
+  ['SENTIMENT_PROVIDER', 'GEMINI',
+   'GEMINI uses GEMINI_API_KEY Script Property; keyword fallback is used without a key'],
+  ['GEMINI_MODEL', 'gemini-2.0-flash',
+   'Gemini model used for headline sentiment classification'],
+  ['REUTERS_FINANCIALS_ENDPOINT', '',
+   'Optional paid Reuters/LSEG endpoint/proxy URL. Keep API keys in Script Properties'],
+  ['REUTERS_FINANCIALS_METHOD', 'GET',
+   'GET or POST for the Reuters/LSEG financials endpoint/proxy'],
+  ['REUTERS_RIC_SUFFIX', '.NS',
+   'Default Reuters RIC suffix for NSE equities; override per symbol with REUTERS_RIC_MAP Script Property']
 ];
 
 // ---------------------------------------------------------------------
@@ -266,6 +366,7 @@ var DEFAULT_SETTINGS_ = [
  * Installs time-driven triggers:
  *   - scanScheduled       every 15 minutes (self-gated to market hours)
  *   - updatePaperTrades   every 5 minutes
+ *   - myTradesScheduled   every TRADE_CHECK_MINUTES (default 1) for alerts
  * Apps Script cannot express "only on weekdays 09:15-15:30", so the
  * gating happens inside the functions.
  */
@@ -278,9 +379,15 @@ function installTriggers() {
   ScriptApp.newTrigger('paperTradeScheduled')
     .timeBased().everyMinutes(5).create();
 
+  const tradeMinutes = tradeCheckMinutes_();
+  ScriptApp.newTrigger(MT_MONITOR_HANDLER_)
+    .timeBased().everyMinutes(tradeMinutes).create();
+
   const msg = 'Triggers installed:\n' +
     '• Scan every 15 minutes during market hours\n' +
-    '• Paper trades updated every 5 minutes';
+    '• Paper trades updated every 5 minutes\n' +
+    '• My trades checked for target / stop-loss alerts every ' +
+    tradeMinutes + ' minute' + (tradeMinutes === 1 ? '' : 's');
   try { SpreadsheetApp.getUi().alert(msg); } catch (e) { Logger.log(msg); }
   return msg;
 }
@@ -330,6 +437,29 @@ function menuRunScan() {
            '\n\nTOP 5:\n' + top);
 }
 
+function menuRefreshDashboardCache() {
+  const ui = SpreadsheetApp.getUi();
+  const r = api_getDashboard(true);
+  if (!r || !r.ok) {
+    ui.alert('Dashboard refresh failed: ' + ((r && r.error) || 'Unknown error'));
+    return;
+  }
+  if (r.busy) {
+    ui.alert((r.message || 'A dashboard scan is already running.') +
+      '\n\nWait a minute, then open the dashboard URL again.');
+    return;
+  }
+
+  const counts = r.counts || {};
+  const summary = r.summary || {};
+  ui.alert('Dashboard cache refreshed.\n\n' +
+    'Scored: ' + (counts.scored || 0) + '/' + (counts.requested || 0) +
+    '\nBuy setups: ' + (summary.buys || 0) +
+    '\nSell setups: ' + (summary.sells || 0) +
+    '\nSwing buys: ' + (summary.swingBuys || 0) +
+    '\n\nNow open the dashboard URL.');
+}
+
 function menuBacktest() {
   const ui = SpreadsheetApp.getUi();
   ui.alert('Running a backtest on 10 stocks. This takes 1-3 minutes.');
@@ -353,6 +483,161 @@ function menuUpdatePaper() {
 
 function menuTestConnection() {
   SpreadsheetApp.getUi().alert('Data connection test\n\n' + testDataProvider());
+}
+
+function menuDashboardDiagnostics() {
+  const d = api_getDashboardDiagnostic();
+  const intraday = d.intraday || {};
+  const daily = d.daily || {};
+  const sample = (d.stocks && d.stocks.sample) || [];
+  const lines = sample.map(function (symbol) {
+    const i = intraday[symbol] || {};
+    const day = daily[symbol] || {};
+    return symbol + ': intraday ' + (i.ok ? 'OK' : 'FAILED') +
+      ' (' + (i.bars || 0) + ' bars' +
+      (i.error ? ', ' + i.error : '') + '), daily ' +
+      (day.ok ? 'OK' : 'FAILED') + ' (' + (day.bars || 0) + ' bars' +
+      (day.error ? ', ' + day.error : '') + ')';
+  }).join('\n');
+
+  SpreadsheetApp.getUi().alert('Dashboard diagnostics\n\n' +
+    'Provider: ' + ((d.providerStatus && d.providerStatus.active) || '-') +
+    '\nMarket: ' + ((d.marketStatus && d.marketStatus.label) || '-') +
+    '\nEnabled stocks: ' + ((d.stocks && d.stocks.enabled) || 0) +
+    '\nNIFTY: ' + (d.market && d.market.ok ? 'OK' : 'FAILED') +
+    ' (' + (d.market && d.market.error ? d.market.error : '') + ')' +
+    '\n\n' + (lines || 'No enabled stocks found.') +
+    (d.errors && d.errors.length ? '\n\nErrors:\n' + d.errors.join('\n') : ''));
+}
+
+function menuTestFinancialStatus() {
+  SpreadsheetApp.getUi().alert('Financial status test\n\n' +
+    testFinancialStatusProvider());
+}
+
+function menuRefreshIntelligence() {
+  const ui = SpreadsheetApp.getUi();
+  ui.alert('Refreshing company intelligence for the top dashboard symbols. ' +
+    'This can take 1-3 minutes.');
+
+  const r = api_refreshCompanyIntelligence();
+  if (!r.ok) {
+    ui.alert('Company intelligence refresh failed: ' + r.error);
+    return;
+  }
+
+  const cov = r.coverage || {};
+  ui.alert('Company intelligence refreshed.\n\n' +
+    'Symbols: ' + ((r.symbols && r.symbols.length) || 0) + '\n' +
+    'Fundamentals: ' + (cov.fundamentals || 0) + '\n' +
+    'News: ' + (cov.news || 0) + '\n' +
+    'NSE announcements: ' + (cov.corporateAnnouncements || 0) + '\n' +
+    'Gemini sentiment: ' + (cov.geminiSentiment || 0));
+}
+
+// ---------------------------------------------------------------------
+// Phone app & alerts menu
+// ---------------------------------------------------------------------
+
+function menuShowAccessKey() {
+  const key = getOrCreateAppAccessKey_();
+  const link = appConnectLink_(key);
+  SpreadsheetApp.getUi().alert('App access key\n\n' + key + '\n\n' +
+    (link ? 'Quickest: open this link on your phone (e.g. send it to yourself):\n' +
+            link + '\n\n' : '') +
+    'Or, in the website or installed app, open My trades or Stocks and paste ' +
+    'the key once on each device.\n\n' +
+    'Keep it private: anyone with this key can change your stock list ' +
+    'and trades. Use "Reset app access key" if it leaks.');
+}
+
+/**
+ * Same key as the menu item, for when the menu is not showing yet: pick
+ * showAppAccessKey in the Apps Script editor's function list, click Run,
+ * and read the key in the Execution log.
+ */
+function showAppAccessKey() {
+  const key = getOrCreateAppAccessKey_();
+  Logger.log('App access key: ' + key);
+  Logger.log('Phone connect link: ' + appConnectLink_(key));
+  return key;
+}
+
+function menuResetAccessKey() {
+  const ui = SpreadsheetApp.getUi();
+  const answer = ui.alert('Reset app access key?',
+    'Every connected phone and browser will be signed out and must paste ' +
+    'the new key.', ui.ButtonSet.OK_CANCEL);
+  if (answer !== ui.Button.OK) return;
+  ui.alert('New app access key\n\n' + resetAppAccessKey_());
+}
+
+function menuConnectFirebasePush() {
+  const ui = SpreadsheetApp.getUi();
+  const r = ui.prompt('Connect Firebase push',
+    'In the Firebase console open Project settings > Service accounts > ' +
+    'Generate new private key. Open the downloaded .json file, copy ALL of ' +
+    'it and paste it here:', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  try {
+    const projectId = saveFcmServiceAccount_(r.getResponseText());
+    ui.alert('Firebase push connected (project ' + projectId + ').\n\n' +
+      'Next, on your phone: open the installed app > My trades > ' +
+      'Enable phone alerts.');
+  } catch (e) {
+    ui.alert('Could not connect Firebase push:\n\n' + dashboardErrorText_(e));
+  }
+}
+
+function menuConnectTelegram() {
+  const ui = SpreadsheetApp.getUi();
+  const props = PropertiesService.getScriptProperties();
+  let token = props.getProperty('TELEGRAM_BOT_TOKEN');
+  if (!token || props.getProperty('TELEGRAM_CHAT_ID')) {
+    const r = ui.prompt('Connect Telegram alerts',
+      '1. In Telegram, open @BotFather, send /newbot and follow the steps.\n' +
+      '2. Paste the bot token it gives you here (looks like 123456:ABC...):',
+      ui.ButtonSet.OK_CANCEL);
+    if (r.getSelectedButton() !== ui.Button.OK) return;
+    token = r.getResponseText().trim();
+    props.deleteProperty('TELEGRAM_CHAT_ID');
+  }
+  if (!/^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(token)) {
+    ui.alert('That does not look like a bot token from @BotFather.');
+    return;
+  }
+  try {
+    const res = connectTelegram_(token);
+    if (!res.chatId) {
+      ui.alert('Almost done. In Telegram, open @' + res.bot + ', press Start ' +
+        '(or send "hi"), then run Connect Telegram alerts again.');
+      return;
+    }
+    ui.alert('Telegram connected to @' + res.bot + '. A confirmation message ' +
+      'was sent to your Telegram.');
+  } catch (e) {
+    ui.alert('Could not connect Telegram:\n\n' + dashboardErrorText_(e));
+  }
+}
+
+function menuSendTestPhoneAlert() {
+  const r = api_testAlert_();
+  const lines = ['push', 'telegram', 'email'].map(function (name) {
+    const c = r.results[name] || {};
+    if (!c.configured) return name + ': not set up';
+    return name + ': ' + (c.ok ? 'sent' + (c.sent ? ' to ' + c.sent + ' device(s)' : '')
+                               : 'FAILED - ' + c.error);
+  });
+  SpreadsheetApp.getUi().alert('Test phone alert\n\n' + lines.join('\n') +
+    (r.attempted ? '' : '\n\nNo alert channel is set up yet.'));
+}
+
+function menuCheckMyTrades() {
+  const r = checkMyTrades_({ manual: true });
+  SpreadsheetApp.getUi().alert(r.ok
+    ? ('My trades checked.\nOpen trades: ' + r.open +
+       '\nPriced: ' + (r.priced || 0) + '\nAlerts sent: ' + (r.alerts || 0))
+    : ('Check failed: ' + r.error));
 }
 
 function menuShowUrl() {

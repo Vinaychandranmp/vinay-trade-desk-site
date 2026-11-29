@@ -1,0 +1,4 @@
+# Files clasp must never upload to Apps Script.
+# Secrets.gs was a one-time seed; its values now live in Script Properties.
+Secrets.gs
+**/Secrets.gs

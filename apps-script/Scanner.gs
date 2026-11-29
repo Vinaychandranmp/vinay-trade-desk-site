@@ -22,12 +22,19 @@
 // =====================================================================
 
 /**
- * Runs a full scan and writes the results to the Signals sheet.
+ * Runs a scan and writes the results to the Signals sheet unless disabled.
  * @param {boolean} persist write to the sheet (default true)
+ * @param {Object} options optional runtime controls, e.g. { limit: 30 }
  */
-function runScan(persist) {
+function runScan(persist, options) {
+  options = options || {};
   const started = new Date();
-  const stocks = getEnabledStocks();
+  const allStocks = getEnabledStocks();
+  const requestedTotal = allStocks.length;
+  const limit = Number(options.limit);
+  const stocks = isFinite(limit) && limit > 0
+    ? allStocks.slice(0, Math.round(limit))
+    : allStocks;
 
   if (!stocks.length) {
     return { ok: false, error: 'No enabled stocks in the Stocks sheet.',
@@ -46,13 +53,29 @@ function runScan(persist) {
   const intraday = fetchIntradayBatch(symbols);
   const daily    = fetchDailyBatch(symbols);
 
-  // 3. Score.
+  // 3. Score intraday and swing setups.
   const results = [];
+  const swingResults = [];
   const errors = [];
+  const warnings = [];
+  if (requestedTotal > symbols.length) {
+    warnings.push('Dashboard scan limited to first ' + symbols.length +
+      ' of ' + requestedTotal + ' enabled stocks. Use menu > Run scan now ' +
+      'for the full universe.');
+  }
 
   symbols.forEach(function (sym) {
     const intra = intraday[sym];
     const day   = daily[sym];
+
+    if (day && day.ok) {
+      try {
+        const swing = analyseSwingSymbol(sym, nameOf[sym], day, market);
+        if (swing) swingResults.push(swing);
+      } catch (e) {
+        errors.push(sym + ' swing: ' + e);
+      }
+    }
 
     if (!intra || !intra.ok) {
       errors.push(sym + ': ' + ((intra && intra.error) || 'no data'));
@@ -73,6 +96,7 @@ function runScan(persist) {
   });
 
   results.sort(function (a, b) { return b.score - a.score; });
+  swingResults.sort(function (a, b) { return b.score - a.score; });
 
   if (persist !== false && results.length) {
     saveSignals(results);
@@ -82,6 +106,7 @@ function runScan(persist) {
   logLine('INFO', 'Scan: ' + results.length + '/' + symbols.length +
                   ' scored in ' + elapsed + 's; ' +
                   errors.length + ' errors');
+  if (warnings.length) logLine('INFO', warnings.join(' | '));
   if (errors.length) logLine('WARN', errors.slice(0, 10).join(' | '));
 
   return {
@@ -92,10 +117,14 @@ function runScan(persist) {
     marketStatus: marketStatus(),
     provider: providerStatus_().active,
     providerStatus: providerStatus_(),
-    counts: { requested: symbols.length, scored: results.length,
-              failed: errors.length },
+    counts: { requested: symbols.length, enabled: requestedTotal,
+              limited: requestedTotal > symbols.length,
+              scored: results.length,
+              failed: errors.length, swingScored: swingResults.length },
+    warnings: warnings,
     errors: errors.slice(0, 20),
-    results: results
+    results: results,
+    swingResults: swingResults
   };
 }
 
@@ -130,6 +159,9 @@ function analyseMarket() {
     const dc = closes(nifty.daily.bars);
     const d20 = ema(dc, 20), d50 = ema(dc, 50);
     if (d20 != null && d50 != null) score += d20 > d50 ? 2 : -2;
+    var dailyTrend = d20 != null && d50 != null
+      ? (d20 > d50 ? 'BULLISH' : 'BEARISH') : 'UNKNOWN';
+    var dailyRsi = rsi(dc, 14);
   }
 
   const changePct = prev && prev.close
@@ -150,6 +182,8 @@ function analyseMarket() {
     strength: score,          // -10 .. +10
     label: bias.replace('_', ' '),
     rsi: round2_(rsi(c)),
+    dailyTrend: typeof dailyTrend !== 'undefined' ? dailyTrend : 'UNKNOWN',
+    dailyRsi: typeof dailyRsi !== 'undefined' ? round2_(dailyRsi) : null,
     aboveVwap: vw != null ? ltp > vw : null
   };
 }
@@ -267,6 +301,8 @@ function analyseSymbol(symbol, name, intra, day, market) {
   // ----- signal ------------------------------------------------------
   const signal = decideSignal(total, direction, levels, ind, market, avgVol,
                               holding);
+  const provider = providerStatus_();
+  const lastBar = bars[bars.length - 1];
 
   return {
     symbol: symbol,
@@ -308,6 +344,19 @@ function analyseSymbol(symbol, name, intra, day, market) {
       ? Math.round(exitWindow.historicalHitRate * 100) : null,
     reasons: dominant.reasons,
     warnings: signal.warnings,
+    dataQuality: {
+      feed: provider.active,
+      live: !!provider.live,
+      intradayBars: bars.length,
+      dailyBars: day && day.ok && day.bars ? day.bars.length : 0,
+      lastCandleAt: lastBar ? lastBar.t : null,
+      lastCandleTime: lastBar ? formatDateTimeIST_(lastBar.t) : '',
+      lastCandleAgeMin: lastBar
+        ? Math.max(0, Math.round((new Date().getTime() -
+          lastBar.t.getTime()) / 60000)) : null,
+      priceSource: intra.source ||
+        (provider.live ? 'Broker feed' : 'Yahoo Finance delayed feed')
+    },
     indicators: {
       rsi:   round2_(ind.rsi),
       ema9:  round2_(ind.ema9),
@@ -322,6 +371,262 @@ function analyseSymbol(symbol, name, intra, day, market) {
       prevLow:  ind.prevSession ? round2_(ind.prevSession.low) : null
     }
   };
+}
+
+// =====================================================================
+// Swing analysis (delivery-style long setups)
+// =====================================================================
+
+function analyseSwingSymbol(symbol, name, day, market) {
+  const bars = day && day.bars ? day.bars : [];
+  if (bars.length < 60) return null;
+
+  const c = closes(bars);
+  const h = highs(bars);
+  const l = lows(bars);
+  const ltp = last(c);
+  if (ltp < CONFIG.MIN_PRICE) return null;
+  const maxPrice = swingMaxPrice_();
+  if (maxPrice > 0 && ltp > maxPrice) return null;
+
+  const e20Series = emaSeries(c, 20);
+  const e50Series = emaSeries(c, 50);
+  const e20 = last(e20Series);
+  const e50 = last(e50Series);
+  const e200 = c.length >= 200 ? ema(c, 200) : null;
+  const r = rsi(c, 14);
+  const m = macd(c);
+  const a = atr(bars, 14) || ltp * 0.02;
+  const rv = relativeVolume(bars, 20);
+  const roc20 = roc(c, 20);
+  const high20 = highestBeforeLast_(h, 20);
+  const low20 = lowestBeforeLast_(l, 20);
+  const high55 = highestBeforeLast_(h, 55);
+  const prevClose = nth(c, 1);
+  const changePct = prevClose ? (ltp - prevClose) / prevClose * 100 : null;
+
+  const components = {
+    trend: 0,
+    momentum: 0,
+    volume: 0,
+    structure: 0,
+    market: 0,
+    riskReward: 0
+  };
+  const reasons = [];
+  const warnings = [];
+
+  if (e20 != null && e50 != null && e20 > e50) {
+    components.trend += 8;
+    reasons.push('Daily EMA20 above EMA50');
+  }
+  if (e20 != null && ltp > e20) components.trend += 5;
+  if (seriesSlopeUp_(e20Series, 5)) components.trend += 4;
+  if (seriesSlopeUp_(e50Series, 10)) components.trend += 4;
+  if (e200 == null) components.trend += 2;
+  else if (ltp > e200) {
+    components.trend += 4;
+    reasons.push('Price above EMA200');
+  }
+  components.trend = clamp_(components.trend, 0, 25);
+
+  if (r != null) {
+    if (r >= 52 && r <= 68) {
+      components.momentum += 8;
+      reasons.push('Daily RSI in swing zone');
+    } else if (r > 68 && r <= 75) {
+      components.momentum += 5;
+    } else if (r >= 45 && r < 52) {
+      components.momentum += 4;
+    } else if (r > 75) {
+      components.momentum += 1;
+      warnings.push('Daily RSI is extended');
+    }
+  }
+  if (m && m.hist != null) {
+    if (m.hist > 0 && m.rising) {
+      components.momentum += 6;
+      reasons.push('Daily MACD improving');
+    } else if (m.hist > 0) {
+      components.momentum += 4;
+    } else if (m.histPrev != null && m.hist > m.histPrev) {
+      components.momentum += 2;
+    }
+  }
+  if (roc20 != null && roc20 > 0) {
+    components.momentum += Math.min(6, roc20 * 0.8);
+  }
+  components.momentum = clamp_(components.momentum, 0, 20);
+
+  if (rv != null) {
+    if (rv >= 2.0) components.volume = 15;
+    else if (rv >= 1.5) components.volume = 12;
+    else if (rv >= 1.2) components.volume = 9;
+    else if (rv >= 1.0) components.volume = 6;
+    else if (rv >= 0.7) components.volume = 3;
+    else components.volume = 1;
+    if (rv >= 1.2) reasons.push('Daily volume ' + rv.toFixed(1) + 'x average');
+  }
+
+  if (high20 != null && ltp > high20) {
+    components.structure += 10;
+    reasons.push('20-day breakout');
+  } else if (e20 != null && ltp >= e20 &&
+             Math.abs(ltp - e20) / ltp * 100 <= 2.5) {
+    components.structure += 7;
+    reasons.push('Pullback holding EMA20');
+  }
+  if (high55 != null && ltp > high55) {
+    components.structure += 5;
+    reasons.push('55-day high');
+  }
+  if (low20 != null && ltp > low20 * 1.04) components.structure += 3;
+  if (bars[bars.length - 1].c > bars[bars.length - 1].o) {
+    components.structure += 2;
+  }
+  components.structure = clamp_(components.structure, 0, 20);
+
+  if (market && market.ok) {
+    if (market.dailyTrend === 'BULLISH') {
+      components.market += 5;
+      reasons.push('NIFTY daily trend supportive');
+    } else if (market.dailyTrend === 'BEARISH') {
+      warnings.push('NIFTY daily trend is bearish');
+    } else {
+      components.market += 2;
+    }
+    components.market += clamp_((market.strength || 0) * 0.35 + 3, 0, 5);
+  } else {
+    components.market = 4;
+  }
+  components.market = clamp_(components.market, 0, 10);
+
+  const levels = computeSwingLevels_(ltp, a, bars);
+  components.riskReward = scoreSwingRiskReward_(levels.riskReward);
+  if (levels.riskReward == null || levels.riskReward < 1.8) {
+    warnings.push('Swing risk:reward below 1:1.8');
+  }
+  if (e20 != null && ltp > e20 * 1.08) {
+    warnings.push('Price is stretched above EMA20');
+  }
+
+  const total = clamp_(
+    components.trend +
+    components.momentum +
+    components.volume +
+    components.structure +
+    components.market +
+    components.riskReward, 0, 100);
+
+  let signal = 'AVOID', cls = 'avoid';
+  if (total >= CONFIG.THRESHOLDS.SWING_BUY &&
+      levels.riskReward != null && levels.riskReward >= 1.8) {
+    signal = 'SWING BUY';
+    cls = 'swing-buy';
+  } else if (total >= CONFIG.THRESHOLDS.SWING_WATCH) {
+    signal = 'WATCH';
+    cls = 'watch';
+  }
+
+  return {
+    symbol: symbol,
+    name: name || symbol,
+    ltp: round2_(ltp),
+    changePct: round2_(changePct),
+    direction: 'LONG',
+    signal: signal,
+    signalClass: cls,
+    score: Math.round(total),
+    confidence: Math.round(total),
+    horizon: estimateSwingHorizon_(levels.rewardAtr),
+    entry: levels.entry,
+    entryLow: levels.entryLow,
+    entryHigh: levels.entryHigh,
+    target: levels.target,
+    target2: levels.target2,
+    stopLoss: levels.stopLoss,
+    riskReward: levels.riskReward,
+    expectedMovePct: levels.expectedMovePct,
+    riskPct: levels.riskPct,
+    reasons: reasons.slice(0, 6),
+    warnings: warnings,
+    breakdown: {
+      trend: Math.round(components.trend),
+      momentum: Math.round(components.momentum),
+      volume: Math.round(components.volume),
+      structure: Math.round(components.structure),
+      market: Math.round(components.market),
+      riskReward: Math.round(components.riskReward)
+    },
+    dataQuality: {
+      feed: 'Yahoo Finance daily',
+      live: false,
+      dailyBars: bars.length,
+      lastCandleAt: bars[bars.length - 1].t,
+      lastCandleTime: formatDateTimeIST_(bars[bars.length - 1].t),
+      priceSource: 'Daily OHLCV'
+    },
+    indicators: {
+      rsi: round2_(r),
+      ema20: round2_(e20),
+      ema50: round2_(e50),
+      ema200: round2_(e200),
+      atr: round2_(a),
+      relVol: round2_(rv),
+      roc20: round2_(roc20),
+      high20: round2_(high20),
+      low20: round2_(low20)
+    }
+  };
+}
+
+function computeSwingLevels_(entry, atrValue, bars) {
+  const recentLow = lowest(lows(bars.slice(-20)), 20);
+  const atrStop = entry - atrValue * 2;
+  const structStop = recentLow != null ? recentLow - atrValue * 0.2 : atrStop;
+  let stop = Math.max(atrStop, structStop);
+
+  stop = Math.min(stop, entry * 0.985);
+  stop = Math.max(stop, entry * 0.92);
+  if (stop >= entry) stop = entry * 0.96;
+
+  const risk = Math.abs(entry - stop);
+  let target = entry + risk * 2.5;
+  const target2 = entry + risk * 3.5;
+  const high55 = highestBeforeLast_(highs(bars), 55);
+
+  if (high55 != null && high55 > entry * 1.01 && high55 < target) {
+    target = high55;
+  }
+
+  const reward = Math.abs(target - entry);
+  const rr = risk > 0 ? reward / risk : null;
+  return {
+    entry: roundPrice(entry),
+    entryLow: roundPrice(entry * 0.9975),
+    entryHigh: roundPrice(entry * 1.0025),
+    target: roundPrice(target),
+    target2: roundPrice(target2),
+    stopLoss: roundPrice(stop),
+    riskReward: rr != null ? round2_(rr) : null,
+    expectedMovePct: round2_(reward / entry * 100),
+    riskPct: round2_(risk / entry * 100),
+    rewardAtr: atrValue > 0 ? reward / atrValue : null
+  };
+}
+
+function scoreSwingRiskReward_(rr) {
+  if (rr == null) return 0;
+  if (rr >= 3.0) return 10;
+  if (rr >= 2.5) return 8;
+  if (rr >= 2.0) return 6;
+  if (rr >= 1.8) return 4;
+  return 0;
+}
+
+function estimateSwingHorizon_(rewardAtr) {
+  const days = Math.max(5, Math.min(20, Math.round((rewardAtr || 3) * 3)));
+  return days + '-' + Math.min(30, days + 5) + ' trading days';
 }
 
 // =====================================================================
@@ -736,6 +1041,32 @@ function round4_(n) {
   return n == null ? null : Math.round(n * 10000) / 10000;
 }
 
+function formatDateTimeIST_(date) {
+  return Utilities.formatDate(date, 'Asia/Kolkata', 'dd MMM HH:mm');
+}
+
+function seriesSlopeUp_(series, back) {
+  if (!series || series.length <= back) return false;
+  return last(series) > series[series.length - 1 - back];
+}
+
+function highestBeforeLast_(values, period) {
+  if (!values || values.length < 2) return null;
+  return highest(values.slice(0, -1), Math.min(period, values.length - 1));
+}
+
+function lowestBeforeLast_(values, period) {
+  if (!values || values.length < 2) return null;
+  return lowest(values.slice(0, -1), Math.min(period, values.length - 1));
+}
+
 function clamp_(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
+}
+
+/** 0 disables the cap; a positive value excludes pricier swing setups. */
+function swingMaxPrice_() {
+  let value = Number(setting('SWING_MAX_PRICE', CONFIG.SWING_MAX_PRICE || 0));
+  if (!isFinite(value) || value < 0) value = 0;
+  return value;
 }

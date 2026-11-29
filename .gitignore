@@ -1,5 +1,7 @@
 # Local Apps Script/Clasp project link. Keep the remote script identifier private.
 .clasp.json
+# Push-sender key and app access key. Uploaded to Apps Script with clasp, never committed.
+apps-script/Secrets.gs
 
 # Secrets and local environment files.
 .env
@@ -9,6 +11,7 @@
 *.key
 
 # Local tooling output.
+.firebase/
 node_modules/
 *.log
 .DS_Store

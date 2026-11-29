@@ -5,43 +5,276 @@ A Google Sheets + Apps Script web app that scans NSE stocks, scores each one
 stop loss, position size, and a **data-derived entry and exit time window** —
 then lets you backtest and paper-trade the whole thing before risking money.
 
-This repository contains the complete, working V1: the data layer, the
-indicator library, the scoring engine, the risk engine, the timing model, the
-backtester, the paper-trading book, the email alerts and the dashboard.
+On top of the scanner there is an installable phone app (**Vinay Trade
+Desk**, https://vinay-trade-desk.web.app) where you manage the stock list,
+mark the trades you actually took, and get a phone notification when a trade
+reaches its target or stop loss.
+
+This repository contains everything: the data layer, the indicator library,
+the scoring engine, the risk engine, the timing model, the backtester, the
+paper-trading book, the alerts, the Apps Script dashboard and the phone app.
+
+**Contents:** [How it fits together](#how-it-fits-together) ·
+[Repository layout](#repository-layout) ·
+[Work on it from any computer](#work-on-it-from-any-computer) ·
+[Where to change the logic](#where-to-change-the-logic) ·
+[Deploying changes](#deploying-changes) ·
+[Secrets and IDs](#secrets-and-ids) ·
+[Setup from scratch](#setup--about-10-minutes) ·
+[Phone app](#phone-app-manage-stocks-mark-trades-get-target-alerts) ·
+[Settings reference](#settings-reference) ·
+[Troubleshooting](#troubleshooting)
 
 ---
 
-## The missing piece, solved
+## How it fits together
 
-Your original plan stopped at `NSE/BSE → market-data provider → Apps Script`.
-Here is how that is resolved.
+```mermaid
+flowchart LR
+  subgraph phone["Phone / browser"]
+    APP["Trade Desk app (PWA)<br/>website/ on Firebase Hosting"]
+  end
+  subgraph gas["Google Apps Script — apps-script/"]
+    GET["doGet ?page=api<br/>public scanner feed (WebApp.gs)"]
+    POST["doPost — AppApi.gs<br/>stocks · trades · alert setup<br/>needs APP_ACCESS_KEY"]
+    TRIG["Time triggers (Setup.gs)<br/>scan 15 min · paper 5 min · my trades 1 min"]
+  end
+  SHEET[("Google Sheet<br/>Stocks · MyTrades · Signals<br/>PaperTrades · Settings · Log")]
+  DATA["Market data<br/>NSE public · Yahoo · Upstox / Dhan / Kite"]
+  FCM["Firebase Cloud Messaging"]
+  OTHER["Telegram · Email"]
+  APP -- "read signals" --> GET
+  APP -- "change stocks / trades" --> POST
+  GET --> SHEET
+  POST --> SHEET
+  TRIG --> SHEET
+  GET --> DATA
+  TRIG --> DATA
+  TRIG -- "target / stop hit" --> FCM
+  FCM -- "phone notification" --> APP
+  TRIG -. "same alert" .-> OTHER
+```
 
-**You cannot scrape NSE directly from Apps Script.** `www.nseindia.com`
-requires a browser TLS fingerprint plus a cookie handshake and returns
-401/403 to `UrlFetchApp`. Every tutorial claiming otherwise stopped working
-years ago. Do not build on it.
+- **The Google Sheet is the database.** The Stocks, MyTrades, Settings and
+  other tabs hold all data. You can always read or fix data there by hand.
+- **Apps Script is the backend.** All trading logic runs there: scanning,
+  scoring, levels, alerts. It is published as one web app (`/exec` URL) with
+  a public read-only feed (`doGet`) and a private API (`doPost`) that needs
+  the app access key.
+- **The website is only a screen.** It holds no trading logic and no secrets;
+  it calls the web app. It is hosted on Firebase Hosting and can be
+  installed on a phone like an app.
+- **Alerts** are sent by Apps Script triggers through Firebase Cloud
+  Messaging (phone notifications), Telegram and/or email.
 
-`DataProvider.gs` therefore implements a **pluggable provider layer**. All
-providers return the same normalised shape, so nothing downstream changes when
-you upgrade the feed:
+## Repository layout
 
-| Provider | Cost | Latency | Setup | Use it for |
-|---|---|---|---|---|
-| **Yahoo Finance** (default) | Free | ~15 min delay | None — works immediately | Building, backtesting, paper trading |
-| **Dhan** | Free with an account | Real time | Account + API token | Live signals |
-| **Upstox** | Free with an account | Real time | Account + API token | Live signals |
+```text
+apps-script/            Backend: Google Apps Script code (uploaded with clasp)
+  Config.gs               CONFIG: risk, thresholds, market hours, providers
+  DataProvider.gs         Market data: NSE public, Yahoo, Upstox, Dhan, Kite
+  Indicators.gs           EMA, RSI, MACD, ATR, VWAP, Bollinger, ...
+  Scanner.gs              Scoring + risk engine (intraday and swing)
+  TimingModel.gs          Entry / exit time windows, market status
+  Intelligence.gs         Results (Screener.in), news, sentiment, announcements
+  Backtest.gs             Backtester
+  PaperTrade.gs           Paper-trading book
+  Alerts.gs               Email for strong scanner signals
+  WebApp.gs               doGet / doPost entry points, dashboard JSON
+  AppApi.gs               Private API for the app: stocks, trades, access key
+  MyTrades.gs             Your real trades + target / stop-loss monitor
+  Notify.gs               Alert delivery: Firebase push, Telegram, email
+  Setup.gs                Sheet setup, default settings + stocks, menu, triggers
+  Kite.gs                 Kite Connect login helpers
+  Index.html              The older dashboard served by Apps Script itself
+  appsscript.json         Manifest: timezone, web-app access, OAuth scopes
+website/                Frontend: the installable phone app (static files)
+  index.html, styles.css  Layout, dialogs, look
+  app.js                  All behaviour (see "Where to change the logic")
+  site-config.js          Apps Script URL + public Firebase web config
+  sw.js                   Service worker: offline cache + background push
+  manifest.webmanifest    Installed-app name, icon, colours
+  icons/                  App icons
+tests/
+  apps-script.test.js     Backend tests (run with Node, no install needed)
+functions/              Optional Cloudflare Pages bridge (not used on Firebase)
+firebase.json           Firebase Hosting config (publishes website/)
+.firebaserc             Firebase project: vinay-trade-desk
+.claspignore            Files clasp must never upload
+Trading.md              Change history
+```
 
-Yahoo's `query1.finance.yahoo.com/v8/finance/chart/TCS.NS` endpoint returns
-genuine NSE OHLCV candles at 5-minute and daily resolution, with no key and no
-signup. The 15-minute delay makes it unsuitable for live execution but
-perfectly suitable for everything you need to do first — which is find out
-whether the strategy has any edge at all.
+Not in Git (each computer creates its own): `.clasp.json` (links the folder
+to the Apps Script project) and `apps-script/Secrets.gs` (old one-time key
+seed; no longer needed).
+
+## Work on it from any computer
+
+You need **Git** and **Node.js 20 or newer** (https://nodejs.org). Everything
+else runs through `npx`, so nothing has to be installed globally.
+
+1. **Get the code**
+
+   ```text
+   git clone https://github.com/Vinaychandranmp/vinay-trade-desk-site.git
+   cd vinay-trade-desk-site
+   ```
+
+2. **Sign in once per computer** (each opens a browser; pick
+   vinaychandranmp@gmail.com and click Allow)
+
+   ```text
+   npx @google/clasp@2.4.2 login
+   npx firebase-tools@13 login
+   ```
+
+   The Apps Script API must be ON for the Google account at
+   https://script.google.com/home/usersettings (already done; it is a
+   per-account switch).
+
+3. **Link the folder to the Apps Script project.** Create a file named
+   `.clasp.json` in the repository root:
+
+   ```json
+   {"scriptId": "PASTE_SCRIPT_ID_HERE", "rootDir": "apps-script"}
+   ```
+
+   The Script ID is in the Google Sheet → **Extensions → Apps Script → ⚙
+   Project Settings → IDs → Script ID**. This file is git-ignored on purpose.
+
+4. **Check it works**
+
+   ```text
+   node tests/apps-script.test.js           ends with: ALL BACKEND CHECKS PASSED
+   npx @google/clasp@2.4.2 status           lists the files that would be uploaded
+   ```
+
+**Golden rule:** edit code in this folder, not in the Apps Script browser
+editor. If someone did edit in the browser, run
+`npx @google/clasp@2.4.2 pull` first: it overwrites `apps-script/` with the
+live code, and `git diff` then shows what changed. Commit that before your
+own edits.
+
+## Where to change the logic
+
+| To change… | File | Look for |
+|---|---|---|
+| Which stocks are scanned | the app's **Stocks** tab, or the Stocks sheet | — |
+| Stocks seeded into a brand-new sheet | `apps-script/Setup.gs` | `DEFAULT_UNIVERSE_` |
+| Indicator maths (EMA, RSI, MACD, ATR, VWAP…) | `apps-script/Indicators.gs` | one function per indicator |
+| Intraday score (the seven components) | `apps-script/Scanner.gs` | `scoreDirection`, `scoreRiskReward` |
+| BUY / SELL / WAIT / AVOID decision | `Scanner.gs` + `Config.gs` | `decideSignal`, `CONFIG.THRESHOLDS` |
+| Entry range, stop loss, target, quantity | `Scanner.gs` + `Config.gs` | `computeLevels`, `CONFIG.RISK` |
+| Swing setups | `apps-script/Scanner.gs` | `analyseSwingSymbol`, `computeSwingLevels_` |
+| Entry / exit time windows | `apps-script/TimingModel.gs` | `pickEntryWindow`, `computeExitWindow` |
+| Market hours, no-new-entry time, square-off | `apps-script/Config.gs` | `CONFIG.MARKET` |
+| Price data source / adding a broker | `apps-script/DataProvider.gs` | `fetchIntradayBatch`, `*Provider_` objects |
+| Results, news, sentiment | `apps-script/Intelligence.gs` | `buildDashboardIntelligence_` |
+| What the dashboard JSON contains | `apps-script/WebApp.gs` | `buildDashboardPayload_` |
+| Email for strong scanner signals | `apps-script/Alerts.gs` | `sendAlerts` |
+| **When a trade alert fires** | `apps-script/MyTrades.gs` | `checkMyTrades_`, `priceRangeSince_` |
+| Trade alert wording | `apps-script/MyTrades.gs` | `tradeAlertMessage_` |
+| Trade validation (target above entry, …) | `MyTrades.gs` + `website/app.js` | `validateTradeFields_` / `tradeProblem` |
+| Alert channels (push, Telegram, email) | `apps-script/Notify.gs` | `notifyPhone_`, `fcmMessage_` |
+| Actions the app may call | `apps-script/AppApi.gs` | `runAppAction_` |
+| How often things run | `apps-script/Setup.gs` | `installTriggers` (+ `TRADE_CHECK_MINUTES`) |
+| Settings rows and their defaults | `apps-script/Setup.gs` | `DEFAULT_SETTINGS_` |
+| Sheet menu | `apps-script/Setup.gs` | `onOpen` |
+| App screens: signal cards | `website/app.js` | `renderSignalCard`, `renderSwingCard` |
+| App screens: My trades | `website/app.js` | `renderTrades`, `renderTradeCard`, `openTradeDialog` |
+| App screens: Stocks | `website/app.js` | `renderStocks`, `parseStockList`, `addStocks` |
+| Install button, offline, push sign-up | `website/app.js`, `website/sw.js` | `registerServiceWorker`, `enablePush` |
+| Look and colours | `website/styles.css` | CSS variables at the top |
+| Installed app name / icon | `website/manifest.webmanifest`, `website/icons/` | — |
+| Which Apps Script / Firebase project the app uses | `website/site-config.js` | `appUrl`, `firebase` |
+
+Tips:
+
+- `Config.gs` is the place for numbers you are likely to tune. Values in the
+  **Settings** sheet override it at runtime without a code change.
+- After changing anything in `website/`, bump `CACHE_VERSION` in
+  `website/sw.js` if you want installed phones to drop old files at once
+  (they refresh on the next open anyway).
+- Add a test to `tests/apps-script.test.js` when you change alert or trade
+  logic; it fakes prices, so you can replay "price goes to the target".
+
+## Deploying changes
+
+Run from the repository root.
+
+| What changed | Command | Result |
+|---|---|---|
+| `apps-script/` | `npx @google/clasp@2.4.2 push --force` | Uploads code to the Apps Script editor (menu functions and triggers use it right away) |
+| | `npx @google/clasp@2.4.2 deploy --deploymentId AKfycbwG9TAEJQylzyJY6Osw_lUBWrkXX053zWoQF4CelS3OMfr9V3jCF4VRji8POxkl37TB --description "what changed"` | Publishes a new version on the **same** web-app link; the app and website use it |
+| `website/` | `npx firebase-tools@13 deploy --only hosting` | Publishes https://vinay-trade-desk.web.app |
+| Anything | `git add -A`, `git commit -m "…"`, `git push` | Saves it to GitHub |
+
+The `/exec` link keeps serving the previous version until the `deploy`
+command runs, so always run both clasp commands. To preview the website
+locally first: `npx firebase-tools@13 serve --only hosting`, then open
+http://localhost:5000 (it uses the live Apps Script).
+
+Use `npx @google/clasp@2.4.2 deployments` to list versions. To roll back,
+deploy an older version: open Apps Script → **Deploy → Manage deployments →
+✏️ Edit → Version** and pick it.
+
+## Secrets and IDs
+
+| Item | Where it lives | How to view or change |
+|---|---|---|
+| `APP_ACCESS_KEY` (connects phones) | Script Properties | Sheet menu **📱 Phone app & alerts → Show / Reset app access key** |
+| `FCM_SERVICE_ACCOUNT` (sends phone notifications) | Script Properties | Sheet menu **Connect Firebase push** (paste a key JSON) |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Script Properties | Sheet menu **Connect Telegram alerts** |
+| `UPSTOX_ACCESS_TOKEN`, `DHAN_*`, Kite keys, `GEMINI_API_KEY` | Script Properties | Apps Script → ⚙ Project Settings → Script Properties |
+| Apps Script Script ID | `.clasp.json` (git-ignored) | Apps Script → ⚙ Project Settings |
+| Web-app link (`/exec`) | `website/site-config.js`, `functions/api/dashboard.js` | Public by design |
+| Firebase web config | `website/site-config.js` | Public by design; Firebase console → Project settings → Your apps |
+
+Never commit Script Property values, service-account key files, or
+`.clasp.json`. The `.gitignore` already blocks `Secrets.gs`, `.clasp.json`,
+`*.pem`, `*.key` and `.env*`.
+
+**Firebase project:** `vinay-trade-desk` (free Spark plan), web app
+"Trade Desk", hosting at https://vinay-trade-desk.web.app. Phone
+notifications are sent by the service account
+`trade-desk-push@vinay-trade-desk.iam.gserviceaccount.com`, which can only
+send Cloud Messaging notifications. To replace its key: Google Cloud console
+→ project vinay-trade-desk → **IAM & Admin → Service accounts →
+trade-desk-push → Keys → Add key → JSON**, then paste the file's contents into
+the sheet menu **Connect Firebase push**, and delete the old key there.
+
+---
+
+## Data-source stack
+
+The default build now follows the free-source plan:
+
+| Layer | Default source | Used for |
+|---|---|---|
+| Indian market quote context | `NSE_PUBLIC` | NSE public LTP, previous close, traded volume where reachable |
+| Technical candles | Yahoo fallback candles | 5-minute and daily OHLCV for RSI, MACD, SMA, EMA, VWAP, ATR |
+| Fundamentals | Screener.in | Sales/revenue, net profit, EPS, margin, P/E, ROE, ROCE |
+| News | Google News RSS | Recent Indian company/stock headlines |
+| Extra news context | Google News RSS queries biased to Moneycontrol and Economic Times | Indian financial context |
+| Sentiment | Gemini API, when `GEMINI_API_KEY` is configured | Positive/negative/neutral headline classification |
+| Sentiment fallback | Keyword scan | Keeps the dashboard working without Gemini |
+| Optional live trading feed | Upstox, Dhan, Kite | Real-time broker candles after you add credentials |
+
+`DataProvider.gs` keeps the market-data layer pluggable. With
+`PROVIDER=NSE_PUBLIC`, the scanner first tries NSE public quote data for current
+price/volume context, then uses the existing free candle provider for the
+multi-day bars needed by the indicator engine. That fallback is important:
+public NSE pages are useful for quotes and announcements, but they are not a
+complete, stable multi-day intraday OHLCV feed.
 
 Switch providers by changing one cell (`PROVIDER`) in the Settings sheet.
 
 ---
 
 ## Setup — about 10 minutes
+
+This section builds a brand-new copy from nothing. The live system is already
+set up; to work on it, see [Work on it from any computer](#work-on-it-from-any-computer).
 
 ### 1. Create the spreadsheet
 
@@ -54,13 +287,19 @@ by hand; the script builds them.
 
 ### 3. Add the files
 
-Create each file below and paste in the matching contents from
+**Easiest:** copy the Script ID (⚙ Project Settings), create `.clasp.json`
+as in [Work on it from any computer](#work-on-it-from-any-computer), and run
+`npx @google/clasp@2.4.2 push --force`. That uploads every file below plus
+the manifest in one go.
+
+**By hand:** create each file below and paste in the matching contents from
 [apps-script/](apps-script/). Names must match exactly.
 
 | In Apps Script | Type | Source |
 |---|---|---|
 | `Config` | Script | [Config.gs](apps-script/Config.gs) |
 | `DataProvider` | Script | [DataProvider.gs](apps-script/DataProvider.gs) |
+| `Intelligence` | Script | [Intelligence.gs](apps-script/Intelligence.gs) |
 | `Indicators` | Script | [Indicators.gs](apps-script/Indicators.gs) |
 | `TimingModel` | Script | [TimingModel.gs](apps-script/TimingModel.gs) |
 | `Scanner` | Script | [Scanner.gs](apps-script/Scanner.gs) — scoring + risk engine |
@@ -68,6 +307,9 @@ Create each file below and paste in the matching contents from
 | `PaperTrade` | Script | [PaperTrade.gs](apps-script/PaperTrade.gs) |
 | `Alerts` | Script | [Alerts.gs](apps-script/Alerts.gs) |
 | `WebApp` | Script | [WebApp.gs](apps-script/WebApp.gs) |
+| `AppApi` | Script | [AppApi.gs](apps-script/AppApi.gs) — private API for the app (stocks, trades) |
+| `MyTrades` | Script | [MyTrades.gs](apps-script/MyTrades.gs) — your real trades + target alerts |
+| `Notify` | Script | [Notify.gs](apps-script/Notify.gs) — push / Telegram / email delivery |
 | `Setup` | Script | [Setup.gs](apps-script/Setup.gs) |
 | `Index` | **HTML** | [Index.html](apps-script/Index.html) |
 
@@ -75,10 +317,6 @@ Then set the manifest: **Project Settings → tick "Show appsscript.json"**,
 open `appsscript.json` in the editor, and replace it with
 [appsscript.json](apps-script/appsscript.json). This sets the timezone to
 `Asia/Kolkata`, which the entire timing model depends on.
-
-*Faster alternative, if you have Node installed:* `npm i -g @google/clasp`,
-then `clasp login`, `clasp clone <scriptId>`, copy the `apps-script/` files
-into the cloned folder, and `clasp push`.
 
 ### 4. Build the sheets
 
@@ -112,20 +350,92 @@ Wait a few minutes and retry.
 
 **Deploy → New deployment → Web app**
 - Execute as: **Me**
-- Who has access: **Only myself** (change to *Anyone with the link* only if you
-  genuinely want it public — it exposes your signals and your paper book)
+- Who has access: **Anyone** (the website and phone app call this URL
+  without a Google sign-in; this is also what `appsscript.json` sets). The
+  scanner signals become readable by anyone who has the link. Stocks, trades
+  and alert settings stay private behind the app access key.
 
-Click **Deploy** and open the URL. First load runs a full scan and takes
-30–90 seconds.
+Click **Deploy** and open the URL. Put the URL in `website/site-config.js`
+(`appUrl`) and note the deployment ID (the part after `/macros/s/`) for the
+`clasp deploy` command. First load scans the dashboard subset
+(`DASHBOARD_SCAN_LIMIT`, default 15 stocks) and should complete much faster
+than a full sheet scan. Use **Trading Assistant > Run scan now** when you want
+to scan and save the complete enabled universe.
 
 ### 7. Automate it
 
 Menu → **⏰ Install auto triggers**. This scans every 15 minutes during market
-hours and marks open paper trades to market every 5 minutes.
+hours, marks open paper trades to market every 5 minutes, and checks your
+**My trades** for target / stop-loss alerts every minute.
+
+> **After updating any `.gs` file**, upload *and* publish it — see
+> [Deploying changes](#deploying-changes). The `/exec` URL keeps serving the
+> old code until you publish a new version.
+
+---
+
+## Phone app: manage stocks, mark trades, get target alerts
+
+The website (see [website/README.md](website/README.md)) is an installable
+app (PWA) with two private tabs on top of the scanner:
+
+- **Stocks** — add a stock by NSE symbol (its name is filled in
+  automatically), paste a whole list copied from Excel, switch stocks on/off,
+  move one to the top, remove one, and set how many stocks the live
+  dashboard scans. Changes are written straight to the **Stocks** sheet.
+- **My trades** — tap **I bought this** on any intraday or swing signal (or
+  **Add trade**) to record your real position: intraday or swing, bought or
+  short sold, entry price, quantity, target and stop loss. The card shows
+  live P&L and how far the price is between your stop and your target.
+  Trades are stored in the **MyTrades** sheet; close a trade with your
+  actual exit price.
+
+**Alerts.** Every minute in market hours, `myTradesScheduled` checks each
+open trade. The first time the price reaches the target (or stop loss) it
+sends one alert to every channel that is on. It uses candle highs/lows, so a
+target touched between two checks still counts. Editing a target or stop
+re-arms its alert. With the default NSE_PUBLIC/Yahoo feed, prices can lag by
+up to ~15 minutes; with an Upstox/Dhan/Kite token they are real time.
+
+| Channel | Set up | Notes |
+|---|---|---|
+| Push to the app (phone notification) | Already connected to Firebase project `vinay-trade-desk`. On each phone: My trades → **Turn on notifications** | Shows like any installed app's notification, even when the app is closed. On iPhone, add the app to the Home Screen first (iOS 16.4+). |
+| Telegram | Menu → **📱 Phone app & alerts → Connect Telegram alerts** | Create a bot with @BotFather; the menu walks you through it. Most reliable on any phone. |
+| Email | On by default (`TRADE_ALERT_EMAIL`) | Goes to `ALERT_EMAIL`, or your Google account. |
+
+Use **Send test alert** (in the app) or **Send test phone alert** (menu) to
+check delivery.
+
+**Access key.** These tabs change your sheet, so each phone or browser must
+be connected once: menu → **📱 Phone app & alerts → 🔑 Show app access key**.
+The box shows the key and a link
+(`https://vinay-trade-desk.web.app/#connect=…`); open that link on the phone
+and it connects itself, or paste the key in the app. The key lives only in
+Script Properties (`APP_ACCESS_KEY`). If it leaks, use **Reset app access
+key**; every device must then reconnect.
+
+No such menu? The sheet runs the code stored in Apps Script, not the files in
+this folder: upload it ([Deploying changes](#deploying-changes)) and reload
+the sheet. You can also run `showAppAccessKey` from the Apps Script editor
+and read the key and link in the Execution log.
+
+**Phone notifications** need nothing more on the server: Firebase push is
+already connected. On each phone: open the app → **My trades → Turn on
+notifications → Allow → Send test alert**.
 
 ---
 
 ## What the dashboard gives you
+
+The branded website / phone app has five tabs:
+
+- **Intraday** - current 5-minute technical setups with feed/freshness checks.
+- **Swing** - delivery-style long setups from daily candles, daily trend,
+  structure, volume, NIFTY context, and risk/reward.
+- **Results & news** - Screener.in financial status, Google News RSS headlines
+  with Moneycontrol/ET context, Gemini sentiment when configured, and NSE
+  public corporate-announcement checks.
+- **My trades** and **Stocks** - see [Phone app](#phone-app-manage-stocks-mark-trades-get-target-alerts).
 
 For each stock:
 
@@ -268,20 +578,62 @@ Edit values in the **Settings** sheet; they take effect within 5 minutes.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `PROVIDER` | `UPSTOX` | `UPSTOX` \| `YAHOO` \| `DHAN` \| `KITE`. Upstox requires `UPSTOX_ACCESS_TOKEN`; Yahoo is the delayed fallback. |
+| `PROVIDER` | `NSE_PUBLIC` | `NSE_PUBLIC` \| `YAHOO` \| `UPSTOX` \| `DHAN` \| `KITE`. Public NSE quote context with Yahoo candle fallback is the free default. |
 | `CAPITAL` | `100000` | Paper capital used for position sizing |
 | `ALERTS_ENABLED` | `TRUE` | Email on strong setups |
 | `ALERT_MIN_SCORE` | `75` | Score that triggers an email |
 | `ALERT_EMAIL` | *(blank)* | Blank = the account running the script |
+| `TRADE_ALERT_EMAIL` | `TRUE` | Also email My trades target / stop-loss alerts |
+| `TRADE_CHECK_MINUTES` | `1` | My trades check interval: 1, 5, 10, 15 or 30 (re-run Install auto triggers after changing) |
 | `AUTO_PAPER_TRADE` | `FALSE` | Auto-book paper trades on strong signals |
 | `AUTO_PAPER_MIN_SCORE` | `78` | Minimum score for an auto paper trade |
 | `MAX_OPEN_POSITIONS` | `5` | Cap on simultaneous open paper positions |
+| `DASHBOARD_SCAN_LIMIT` | `40` | Max enabled stocks scanned by the web dashboard (3–60; also editable in the app's Stocks tab); menu scans still scan all |
 | `DASHBOARD_MIN_SCORE` | `0` | Hide weak results from the dashboard |
+| `SWING_MIN_SCORE` | `0` | Hide weak swing setups from the dashboard |
+| `DASHBOARD_INTELLIGENCE_LIMIT` | `8` | Top symbols enriched with company results and recent news |
+| `DASHBOARD_INTELLIGENCE_MODE` | `CACHE_ONLY` | `CACHE_ONLY` keeps page loads fast; run the menu refresh for live Screener/news |
+| `NSE_PUBLIC_EXTRA_QUOTE_LIMIT` | `6` | Individual NSE quote calls for symbols missing from the NIFTY index snapshot |
+| `NSE_PUBLIC_QUOTE_MODE` | `CACHE_ONLY` | `CACHE_ONLY` avoids live NSE website quote calls during dashboard scans |
+| `NSE_PUBLIC_QUOTE_CACHE_SECONDS` | `60` | How long cached NSE public quote snapshots are reused |
+| `CORPORATE_ANNOUNCEMENT_LIMIT` | `6` | Top symbols checked for NSE public corporate announcements per scan |
+| `FINANCIAL_STATUS_PROVIDER` | `SCREENER` | `SCREENER` public fundamentals by default; `REUTERS` remains optional paid |
+| `FINANCIAL_FALLBACK_PROVIDER` | `YAHOO` | Use Yahoo fundamentals only when the primary financial provider fails |
+| `SCREENER_MODE` | `CONSOLIDATED` | Try Screener consolidated page first, then standalone |
+| `NEWS_PROVIDER` | `GOOGLE_NEWS` | Google News RSS for company headlines |
+| `GOOGLE_NEWS_DAYS` | `7` | News lookback window in days |
+| `SENTIMENT_PROVIDER` | `GEMINI` | Gemini headline sentiment when `GEMINI_API_KEY` is configured |
+| `GEMINI_MODEL` | `gemini-2.0-flash` | Gemini model used for sentiment classification |
+| `REUTERS_FINANCIALS_ENDPOINT` | *(blank)* | Optional paid Reuters/LSEG endpoint/proxy URL |
+| `REUTERS_FINANCIALS_METHOD` | `GET` | `GET` or `POST` for the optional endpoint/proxy |
+| `REUTERS_RIC_SUFFIX` | `.NS` | Default Reuters RIC suffix for NSE equities |
 
 Risk parameters (stop ATR multiple, target R multiples, minimum and maximum
 stop %, risk per trade) live in `CONFIG.RISK` in
 [Config.gs](apps-script/Config.gs). Score thresholds are in
 `CONFIG.THRESHOLDS`.
+
+### Free intelligence setup
+
+Screener.in fundamentals, Google News RSS, NSE public announcements, and the
+keyword sentiment fallback need no API key.
+
+Gemini sentiment is optional. To enable it, add this Apps Script
+**Script Property**:
+
+| Property | Meaning |
+|---|---|
+| `GEMINI_API_KEY` | Google AI Studio/Gemini API key used only for headline sentiment |
+
+If the key is missing, the dashboard still classifies headlines using the
+built-in keyword scan and labels that fallback clearly.
+
+### Optional Reuters/LSEG setup
+
+Reuters/LSEG remains in the code as an optional paid integration. Set
+`FINANCIAL_STATUS_PROVIDER=REUTERS` only after you have a licensed endpoint or
+private proxy in Script Properties. Without that endpoint, a stale Reuters
+setting automatically falls back to Screener.in.
 
 ---
 
@@ -312,6 +664,41 @@ accepts common pasted formats such as `NSE:TCS` and `TCS.NS`, but the safest
 Stocks sheet format is the plain NSE trading symbol: `TCS`, `INFY`,
 `RELIANCE`.
 
+If the dashboard says **"The scanner data endpoint could not be reached"** or
+**"Exceeded maximum execution time"**:
+
+1. In Apps Script, use **Deploy > Manage deployments > Edit > New version >
+   Deploy** so the web app serves the latest files.
+2. Reload the spreadsheet and run **Trading Assistant > Setup / repair sheets**
+   once. This adds the free-source settings and migrates old empty Upstox or
+   Reuters defaults to `NSE_PUBLIC` and `SCREENER`.
+3. In the Settings sheet, confirm these fast dashboard values:
+
+   ```text
+   PROVIDER=NSE_PUBLIC
+   DASHBOARD_SCAN_LIMIT=15
+   DASHBOARD_INTELLIGENCE_MODE=CACHE_ONLY
+   DASHBOARD_INTELLIGENCE_LIMIT=8
+   NSE_PUBLIC_QUOTE_MODE=CACHE_ONLY
+   NSE_PUBLIC_EXTRA_QUOTE_LIMIT=6
+   CORPORATE_ANNOUNCEMENT_LIMIT=6
+   FINANCIAL_STATUS_PROVIDER=SCREENER
+   NEWS_PROVIDER=GOOGLE_NEWS
+   ```
+
+4. Run **Trading Assistant > Test data connection** and **Test financial
+   status** before opening the dashboard again.
+5. After the dashboard loads, use **Trading Assistant > Refresh company
+   intelligence** when you want fresh Screener.in, Google News RSS, NSE
+   announcement, and optional Gemini sentiment data. If that manual refresh
+   times out, reduce `DASHBOARD_INTELLIGENCE_LIMIT` to `3` and retry.
+
+If the dashboard says **"A scanner request is already running"**, another
+Apps Script execution is still scanning. The dashboard now waits briefly for
+that scan and then retries automatically. If it repeats for several minutes,
+open Apps Script **Executions**, wait for the old run to finish, then lower
+`DASHBOARD_SCAN_LIMIT` to `10` before retrying.
+
 ---
 
 ## Known limits
@@ -320,7 +707,10 @@ Stocks sheet format is the plain NSE trading symbol: `TCS`, `INFY`,
   `UrlFetchApp.fetchAll()`, which keeps ~200 symbols feasible. The backtester
   samples every 3rd bar and stops cleanly at 4.5 minutes, reporting partial
   coverage rather than pretending it covered everything.
-- **Yahoo intraday is ~15 minutes delayed** and occasionally rate-limits the
+- **NSE public endpoints can rate-limit or block Apps Script** because they are
+  public website endpoints, not a contracted data feed. The scanner keeps
+  working from fallback candles when that happens.
+- **Fallback intraday candles are delayed** and occasionally rate-limit the
   shared Google IP range with HTTP 429.
 - **No corporate-action adjustment** on intraday data. A stock that has just
   gone ex-dividend or split will produce a spurious gap signal for a day.
@@ -340,8 +730,8 @@ does not predict the future. No score it produces is a probability of profit
 until you have validated it yourself in the Backtest tab and then
 forward-tested it on paper.
 
-Intraday data from the default provider is delayed by roughly 15 minutes, so
-the levels displayed are indicative rather than executable.
+Public/free data can be delayed, rate-limited, or incomplete, so levels shown
+by the default setup are indicative rather than executable.
 
 This is not investment advice, and it is not produced by a SEBI-registered
 investment adviser. Every signal can be wrong, including the high-scoring

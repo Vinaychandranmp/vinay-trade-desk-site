@@ -97,9 +97,11 @@
     }
     .card.strong-buy  { border-left-color: var(--green); }
     .card.buy         { border-left-color: var(--green-dim); }
+    .card.swing-buy   { border-left-color: var(--green); }
     .card.strong-sell { border-left-color: var(--red); }
     .card.sell        { border-left-color: var(--red-dim); }
     .card.wait        { border-left-color: var(--amber); }
+    .card.watch       { border-left-color: var(--amber); }
     .card.avoid       { border-left-color: #374151; opacity: .72; }
 
     .card-top { display: flex; justify-content: space-between;
@@ -117,9 +119,11 @@
     }
     .badge.strong-buy  { background: var(--green); color: #04240f; }
     .badge.buy         { background: var(--green-dim); color: #d1fae5; }
+    .badge.swing-buy   { background: var(--green); color: #04240f; }
     .badge.strong-sell { background: var(--red); color: #2b0505; }
     .badge.sell        { background: var(--red-dim); color: #fee2e2; }
     .badge.wait        { background: #78350f; color: #fef3c7; }
+    .badge.watch       { background: #78350f; color: #fef3c7; }
     .badge.avoid       { background: #374151; color: #d1d5db; }
 
     .scorebar { height: 5px; background: var(--panel2); border-radius: 3px;
@@ -153,6 +157,10 @@
     .warns { margin-top: 8px; font-size: 11.5px; color: #fbbf24;
              background: rgba(245,158,11,.09); border-radius: 7px;
              padding: 7px 9px; }
+    .intel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line);
+             color: var(--muted); font-size: 11.5px; display: grid; gap: 6px; }
+    .intel a { color: var(--text); text-decoration: none; line-height: 1.4; }
+    .intel a:hover { color: #bfdbfe; text-decoration: underline; }
 
     .card-actions { display: flex; gap: 8px; margin-top: 12px; }
     .card-actions button { flex: 1; padding: 7px; font-size: 12px; }
@@ -238,6 +246,7 @@
 
   <div class="tabs">
     <div class="tab active" data-panel="signals" onclick="tab(this)">Signals</div>
+    <div class="tab" data-panel="swing" onclick="tab(this)">Swing</div>
     <div class="tab" data-panel="paper" onclick="tab(this)">Paper trading</div>
     <div class="tab" data-panel="backtest" onclick="tab(this)">Backtest</div>
   </div>
@@ -257,6 +266,17 @@
       Scanning the market…<br>
       <span style="font-size:12px">This takes 30–90 seconds on the first run.</span>
     </div>
+  </div>
+
+  <!-- ================= SWING ================= -->
+  <div class="panel" id="p-swing">
+    <div class="filters" id="swingFilters">
+      <div class="chip active" data-f="ACTIONABLE" onclick="swingFilter(this)">Actionable</div>
+      <div class="chip" data-f="SWING_BUY" onclick="swingFilter(this)">Swing buy</div>
+      <div class="chip" data-f="WATCH" onclick="swingFilter(this)">Watch</div>
+      <div class="chip" data-f="ALL" onclick="swingFilter(this)">All</div>
+    </div>
+    <div id="swingCards" class="cards"></div>
   </div>
 
   <!-- ================= PAPER ================= -->
@@ -312,48 +332,126 @@
 
 <script>
 var DASHBOARD_API_URL = <?!= JSON.stringify(dashboardApiUrl) ?>;
-var STATE = { data: null, filter: 'ACTIONABLE', loading: false,
-              refreshTimer: null, refreshSeconds: 0 };
+var STATE = { data: null, filter: 'ACTIONABLE', swingFilter: 'ACTIONABLE',
+              loading: false, refreshTimer: null, refreshSeconds: 0,
+              busyRetryTimer: null, requestId: 0 };
 
 // ---------------------------------------------------------------------
 // Load
 // ---------------------------------------------------------------------
 function load(force) {
   if (STATE.loading) return;
+  if (STATE.busyRetryTimer) {
+    clearTimeout(STATE.busyRetryTimer);
+    STATE.busyRetryTimer = null;
+  }
+  var requestId = ++STATE.requestId;
   STATE.loading = true;
   document.getElementById('btnRefresh').disabled = true;
   document.getElementById('loading').style.display = 'block';
-  document.getElementById('cards').innerHTML = '';
+  if (!STATE.data) document.getElementById('cards').innerHTML = '';
   document.getElementById('errBox').innerHTML = '';
 
-  if (!DASHBOARD_API_URL) {
-    onFail('The dashboard API URL is unavailable. Deploy the web app again.');
+  if (DASHBOARD_API_URL) {
+    loadViaJsonp_(force, 'The scanner data endpoint could not be reached.',
+      requestId, true);
     return;
   }
 
+  if (window.google && google.script && google.script.run) {
+    loadViaGoogleScript_(force,
+      'The embedded dashboard server call failed.', requestId);
+    return;
+  }
+
+  onFail('The dashboard API URL is unavailable. Deploy the web app again.');
+}
+
+function loadViaJsonp_(force, reason, requestId, allowGoogleFallback) {
   var callbackName = 'dashboardJsonp_' + Date.now() + '_' +
     Math.floor(Math.random() * 1000000);
   var script = document.createElement('script');
   var done = false;
+  var timer;
 
   function cleanup() {
     if (done) return;
     done = true;
+    clearTimeout(timer);
     delete window[callbackName];
     if (script.parentNode) script.parentNode.removeChild(script);
   }
 
   window[callbackName] = function (data) {
     cleanup();
+    if (requestId !== STATE.requestId) return;
     onData(data);
   };
   script.onerror = function () {
     cleanup();
-    onFail('The scanner data endpoint could not be reached.');
+    if (requestId !== STATE.requestId) return;
+    if (allowGoogleFallback) {
+      loadViaGoogleScript_(force, reason, requestId);
+    } else {
+      onFail(reason);
+    }
   };
+  timer = setTimeout(function () {
+    cleanup();
+    if (requestId !== STATE.requestId) return;
+    if (allowGoogleFallback) {
+      loadViaGoogleScript_(force,
+        'The scanner data endpoint took too long to respond.', requestId);
+    } else {
+      onFail(reason + ' Timed out after 90 seconds.');
+    }
+  }, 90000);
   script.src = DASHBOARD_API_URL + '?page=api&callback=' +
     encodeURIComponent(callbackName) + (force ? '&refresh=1' : '');
   document.head.appendChild(script);
+}
+
+function loadViaGoogleScript_(force, reason, requestId) {
+  if (!window.google || !google.script || !google.script.run) {
+    onFail(reason);
+    return;
+  }
+
+  var settled = false;
+  var timeoutMs = 95000;
+  var timer = setTimeout(function () {
+    if (settled) return;
+    settled = true;
+    if (requestId !== STATE.requestId) return;
+    if (DASHBOARD_API_URL) {
+      document.getElementById('errBox').innerHTML =
+        '<div class="err"><b>Still scanning.</b><br>' +
+        'The embedded dashboard call is taking too long, so the page is ' +
+        'checking the dashboard API directly.</div>';
+      loadViaJsonp_(force, reason + ' Timed out after ' +
+        Math.round(timeoutMs / 1000) + ' seconds.', requestId, false);
+      return;
+    }
+    onFail(reason + ' Timed out after ' +
+      Math.round(timeoutMs / 1000) + ' seconds.');
+  }, timeoutMs);
+
+  google.script.run
+    .withSuccessHandler(function (data) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (requestId !== STATE.requestId) return;
+      onData(data);
+    })
+    .withFailureHandler(function (e) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (requestId !== STATE.requestId) return;
+      onFail(reason + ' Retry failed: ' + (e.message || e));
+    })
+    .api_getDashboard(!!force);
 }
 
 function onFail(err) {
@@ -365,13 +463,24 @@ function onFail(err) {
     '</div>';
 }
 
+function dashboardLoadError_(payload) {
+  if (!payload) return 'No scanner response was returned.';
+  if (payload.error) return payload.error;
+  try {
+    return 'Scanner returned an invalid response: ' +
+      JSON.stringify(payload).slice(0, 500);
+  } catch (e) {
+    return 'Scanner returned an invalid response that could not be displayed.';
+  }
+}
+
 function onData(d) {
   STATE.loading = false;
   document.getElementById('loading').style.display = 'none';
   document.getElementById('btnRefresh').disabled = false;
 
   if (!d || !d.ok) {
-    onFail((d && d.error) || 'Unknown error');
+    onFail(dashboardLoadError_(d));
     return;
   }
   STATE.data = d;
@@ -404,6 +513,7 @@ function onData(d) {
 
   renderTiles(d);
   renderCards();
+  renderSwingCards();
   renderPaper(d.paper);
   renderDisclaimer(d);
 
@@ -418,6 +528,13 @@ function onData(d) {
     document.getElementById('errBox').innerHTML =
       '<div class="err">' + d.counts.failed +
       ' symbol(s) returned no data: ' + esc(d.errors.slice(0, 5).join(' · ')) +
+      '</div>';
+  }
+
+  if (d.busy) {
+    document.getElementById('errBox').innerHTML =
+      '<div class="err"><b>No dashboard data yet.</b><br>' +
+      esc(d.message || 'Waiting for the first scan to finish.') +
       '</div>';
   }
 }
@@ -457,7 +574,8 @@ function renderDisclaimer(d) {
     ? '<b>Broker market data is enabled.</b> Prices refresh when this dashboard scans. ' +
       esc(status.marketContextNote || 'Check the market context before trading.') +
       ' This app does not place orders for you.'
-    : '<b>Delayed data mode.</b> Yahoo Finance intraday prices are not suitable for live order execution.';
+    : '<b>Public/delayed data mode.</b> ' +
+      esc(status.note || 'Public quotes and delayed candles are not suitable for live order execution.');
   text += ' A signal is not a recommendation or a guarantee. Confirm the price in your broker, ' +
     'place a broker-side stop loss immediately, and do not treat paper-trade results as real execution.';
   document.getElementById('disclaimer').innerHTML = text;
@@ -468,14 +586,28 @@ function renderDisclaimer(d) {
 // ---------------------------------------------------------------------
 function renderTiles(d) {
   var s = d.summary, top = d.results[0];
+  var cov = d.intelligence && d.intelligence.coverage ?
+    d.intelligence.coverage : {};
   var html = '';
   html += tile('Buy signals', s.buys, 'score ≥ 65 long');
   html += tile('Sell signals', s.sells, 'score ≥ 65 short');
+  html += tile('Swing buys', s.swingBuys || 0, (s.swingWatch || 0) + ' watch');
   html += tile('Watching', s.waits, 'setup not confirmed');
   html += tile('Best score', top ? top.score + '/100' : '—',
                top ? top.symbol + ' · ' + top.signal : 'nothing scored');
+  var scanNote = d.counts.limited && d.counts.enabled
+    ? ('of ' + d.counts.enabled + ' enabled in ' + d.elapsedSec + 's')
+    : ('in ' + d.elapsedSec + 's');
   html += tile('Scanned', d.counts.scored + '/' + d.counts.requested,
-               'in ' + d.elapsedSec + 's');
+               scanNote);
+  var sourceLabel = cov.primaryProvider || 'Financials';
+  var primaryCount = cov.primaryFundamentals != null ?
+    cov.primaryFundamentals : (cov.fundamentals || 0);
+  html += tile(sourceLabel + ' financials', cov.requested ?
+               (primaryCount + '/' + cov.requested) : '—',
+               cov.fallbackFundamentals ?
+               ('Yahoo fallback ' + cov.fallbackFundamentals) :
+               'company checks');
   document.getElementById('tiles').innerHTML = html;
 }
 
@@ -510,6 +642,13 @@ function renderCards() {
   });
 
   if (!list.length) {
+    if (isClosedWithoutScan_()) {
+      document.getElementById('cards').innerHTML =
+        '<div class="empty">' + esc(emptyDashboardReason_(
+          'Market is closed and no cached scan is available yet.')) + '<br>' +
+        '<span style="font-size:12px">Use Rescan to build an after-hours snapshot, or check again during market hours.</span></div>';
+      return;
+    }
     if (STATE.data.counts &&
         STATE.data.counts.scored === 0 &&
         STATE.data.counts.failed > 0) {
@@ -526,6 +665,79 @@ function renderCards() {
     return;
   }
   document.getElementById('cards').innerHTML = list.map(card).join('');
+}
+
+function swingFilter(el) {
+  var chips = document.querySelectorAll('#swingFilters .chip');
+  for (var i = 0; i < chips.length; i++) chips[i].classList.remove('active');
+  el.classList.add('active');
+  STATE.swingFilter = el.getAttribute('data-f');
+  renderSwingCards();
+}
+
+function renderSwingCards() {
+  if (!STATE.data) return;
+  var f = STATE.swingFilter;
+  var list = (STATE.data.swingResults || []).filter(function (r) {
+    if (f === 'ALL') return true;
+    if (f === 'SWING_BUY') return r.signal === 'SWING BUY';
+    if (f === 'WATCH') return r.signal === 'WATCH';
+    return r.signal === 'SWING BUY' || r.signal === 'WATCH';
+  });
+
+  if (!list.length) {
+    if (isClosedWithoutScan_()) {
+      document.getElementById('swingCards').innerHTML =
+        '<div class="empty">' + esc(emptyDashboardReason_(
+          'Market is closed and no cached swing scan is available yet.')) +
+        '</div>';
+      return;
+    }
+    document.getElementById('swingCards').innerHTML =
+      '<div class="empty">No swing setups match this filter.</div>';
+    return;
+  }
+  document.getElementById('swingCards').innerHTML =
+    list.map(swingCard).join('');
+}
+
+function swingCard(r) {
+  var up = r.changePct >= 0;
+  var h = '<div class="card ' + r.signalClass + '">';
+  h += '<div class="card-top"><div>' +
+       '<div class="sym">' + esc(r.symbol) +
+       ' <span class="badge ' + r.signalClass + '">' + esc(r.signal) +
+       '</span></div>' +
+       '<div class="nm">' + esc(r.name) + '</div></div>' +
+       '<div class="price"><div class="ltp">₹' + fmt(r.ltp) + '</div>' +
+       '<div class="chg ' + (up ? 'up' : 'dn') + '">' +
+       (up ? '+' : '') + (r.changePct == null ? '—' : r.changePct + '%') +
+       '</div></div></div>';
+
+  h += '<div class="levels">' +
+    lv('Entry', '₹' + fmt(r.entryLow) + '–' + fmt(r.entryHigh), '') +
+    lv('Target', '₹' + fmt(r.target), 't') +
+    lv('Stop loss', '₹' + fmt(r.stopLoss), 's') +
+    '</div>';
+
+  h += '<div class="meta">' +
+    '<span>Score <b>' + r.score + '/100</b></span>' +
+    '<span>Horizon <b>' + esc(r.horizon || '—') + '</b></span>' +
+    '<span>R:R <b>1:' + (r.riskReward == null ? '—' : r.riskReward) + '</b></span>' +
+    '<span>Move <b>' + r.expectedMovePct + '%</b></span>' +
+    '<span>Risk <b>' + r.riskPct + '%</b></span>' +
+    '<span>Daily RSI <b>' + (r.indicators.rsi == null ? '—' : r.indicators.rsi) +
+    '</b></span></div>';
+
+  h += intelSnippet(r.intelligence);
+  h += '<div class="reasons">' +
+       esc((r.reasons || []).join(' · ') || 'No confirming factors') +
+       '</div>';
+  if (r.warnings && r.warnings.length) {
+    h += '<div class="warns">⚠ ' + esc(r.warnings.join(' · ')) + '</div>';
+  }
+  h += '</div>';
+  return h;
 }
 
 function card(r) {
@@ -579,6 +791,8 @@ function card(r) {
       '</div>';
   }
 
+  h += intelSnippet(r.intelligence);
+
   h += '<div class="reasons">' +
        esc((r.reasons || []).join(' · ') || 'No confirming factors') +
        '</div>';
@@ -619,6 +833,80 @@ function lv(k, v, cls) {
          '</div><div class="v">' + esc(v) + '</div></div>';
 }
 
+function intelSnippet(info) {
+  if (!info) return '';
+  var f = info.fundamentals || {};
+  var h = '<div class="intel">';
+  if (f.ok) {
+    var net = f.netIncome != null ? f.netIncome : f.trailingNetIncome;
+    var rev = f.revenue != null ? f.revenue : f.trailingRevenue;
+    var src = financialSourceLabel(f);
+    h += '<div><b class="' + (f.profitStatus === 'LOSS' ? 'neg' : 'pos') +
+      '">' + esc(f.profitStatus || 'UNKNOWN') + '</b> ' +
+      esc(src) + ' · Net ' +
+      esc(bigMoney(net, f.currency)) + ' · Revenue ' +
+      esc(bigMoney(rev, f.currency)) + ' · Margin ' +
+      esc(pct(f.netMarginPct)) + '</div>';
+  } else {
+    h += '<div>Results unavailable</div>';
+  }
+  if (info.sentiment && info.sentiment.tone) {
+    h += '<div>' + esc(info.sentiment.tone) + ' · ' +
+      esc(info.sentiment.provider === 'GEMINI' ?
+        'Gemini sentiment' : 'Keyword sentiment') +
+      (info.sentiment.reason ? ' · ' + esc(info.sentiment.reason) : '') +
+      '</div>';
+  }
+  if (info.news && info.news.length) {
+    var n = info.news[0];
+    h += '<a target="_blank" rel="noopener noreferrer" href="' +
+      esc(safeUrl(n.link)) + '">' + esc(n.title) + '</a>';
+  }
+  if (info.announcements && info.announcements.length) {
+    var a = info.announcements[0];
+    h += '<a target="_blank" rel="noopener noreferrer" href="' +
+      esc(safeUrl(a.link)) + '">NSE: ' + esc(a.title) + '</a>';
+  }
+  h += '</div>';
+  return h;
+}
+
+function financialSourceLabel(f) {
+  if (!f) return 'Financials';
+  if (f.provider === 'SCREENER') return 'Screener.in';
+  if (f.provider === 'REUTERS') return 'Reuters/LSEG';
+  if (f.provider === 'YAHOO') return f.fallbackFrom ? 'Yahoo fallback' : 'Yahoo';
+  return f.provider || 'Financials';
+}
+
+function bigMoney(value, currency) {
+  if (value == null || value === '') return '—';
+  var n = Number(value);
+  if (!isFinite(n)) return '—';
+  var sign = n < 0 ? '-' : '';
+  n = Math.abs(n);
+  var scaled = n, unit = '';
+  if (String(currency || 'INR').toUpperCase() === 'INR') {
+    if (n >= 10000000) { scaled = n / 10000000; unit = ' Cr'; }
+    else if (n >= 100000) { scaled = n / 100000; unit = ' L'; }
+  } else if (n >= 1000000000) {
+    scaled = n / 1000000000; unit = ' B';
+  } else if (n >= 1000000) {
+    scaled = n / 1000000; unit = ' M';
+  }
+  return sign + (currency || 'INR') + ' ' +
+    scaled.toLocaleString('en-IN', { maximumFractionDigits: 1 }) + unit;
+}
+
+function pct(value) {
+  return value == null || value === '' ? '—' : Number(value).toFixed(2) + '%';
+}
+
+function safeUrl(value) {
+  var url = String(value || '');
+  return /^https?:\/\//i.test(url) ? url : '#';
+}
+
 function brow(k, v, max) {
   return '<div class="brow"><span class="bk">' + esc(k) +
     '</span><span class="bbar"><i style="width:' +
@@ -628,6 +916,21 @@ function brow(k, v, max) {
 
 function toggleBd(sym) {
   document.getElementById('bd-' + sym).classList.toggle('open');
+}
+
+function isClosedWithoutScan_() {
+  if (!STATE.data || !STATE.data.counts) return false;
+  var marketState = STATE.data.marketStatus && STATE.data.marketStatus.state;
+  var marketLive = marketState === 'OPEN' || marketState === 'LATE';
+  return !marketLive && !STATE.data.fromCache &&
+    Number(STATE.data.counts.requested || 0) === 0 &&
+    Number(STATE.data.counts.scored || 0) === 0;
+}
+
+function emptyDashboardReason_(fallback) {
+  if (!STATE.data) return fallback;
+  var warnings = STATE.data.warnings || [];
+  return STATE.data.message || warnings[0] || fallback;
 }
 
 // ---------------------------------------------------------------------

@@ -16,18 +16,21 @@ var CONFIG = {
     PAPER_TRADES: 'PaperTrades',
     BACKTEST:     'Backtest',
     SETTINGS:     'Settings',
-    LOG:          'Log'
+    LOG:          'Log',
+    MY_TRADES:    'MyTrades'
   },
 
   // ---------------------------------------------------------------
   // Market data provider
-  //   'YAHOO'  -> free, no key, ~15 min delayed. Works out of the box.
-  //   'DHAN'   -> broker API, real time. Needs DHAN_ACCESS_TOKEN.
-  //   'UPSTOX' -> broker API, real time. Needs UPSTOX_ACCESS_TOKEN.
-  //   'KITE'   -> Kite Connect API, near-live REST scans. Needs daily login.
+  //   'NSE_PUBLIC' -> tries NSE public quote data, then uses Yahoo candles
+  //                   for multi-day technical calculations when needed.
+  //   'YAHOO'      -> free, no key, ~15 min delayed. Works out of the box.
+  //   'DHAN'       -> broker API, real time. Needs DHAN_ACCESS_TOKEN.
+  //   'UPSTOX'     -> broker API, real time. Needs UPSTOX_ACCESS_TOKEN.
+  //   'KITE'       -> Kite Connect API, near-live REST scans. Needs daily login.
   // Change with: Trading Assistant > Settings, or edit Settings sheet.
   // ---------------------------------------------------------------
-  PROVIDER: 'UPSTOX',
+  PROVIDER: 'NSE_PUBLIC',
 
   // NSE symbol suffix used by Yahoo Finance
   YAHOO_SUFFIX: '.NS',
@@ -55,7 +58,25 @@ var CONFIG = {
   FETCH_TIMEOUT_MS: 20000,
   DAILY_CACHE_MINUTES: 360,   // daily candles change once a day
   DASHBOARD_CACHE_SECONDS: 45, // keep live scans fresh without over-polling
+  DASHBOARD_CLOSED_CACHE_SECONDS: 21600, // max Apps Script cache TTL, 6 hours
   LIVE_REFRESH_SECONDS: 60,    // browser rescan cadence while market is open
+  DASHBOARD_SCAN_LIMIT: 40,     // web requests scan this many stocks at once
+  INTELLIGENCE_LIMIT: 8,        // top symbols enriched with results + news
+  DASHBOARD_INTELLIGENCE_MODE: 'CACHE_ONLY', // page loads use cached intelligence
+  FINANCIAL_STATUS_PROVIDER: 'SCREENER',
+  FINANCIAL_FALLBACK_PROVIDER: 'YAHOO',
+  NEWS_PROVIDER: 'GOOGLE_NEWS',
+  SENTIMENT_PROVIDER: 'GEMINI',
+  GEMINI_MODEL: 'gemini-2.0-flash',
+  GOOGLE_NEWS_DAYS: 7,
+  SCREENER_MODE: 'CONSOLIDATED',
+  NSE_PUBLIC_QUOTE_MODE: 'CACHE_ONLY',
+  NSE_PUBLIC_QUOTE_CACHE_SECONDS: 60,
+  NSE_PUBLIC_EXTRA_QUOTE_LIMIT: 6,
+  CORPORATE_ANNOUNCEMENT_LIMIT: 6,
+  REUTERS_RIC_SUFFIX: '.NS',
+  FUNDAMENTAL_CACHE_MINUTES: 360,
+  NEWS_CACHE_MINUTES: 30,
 
   // ---------------------------------------------------------------
   // Indicator periods
@@ -98,12 +119,15 @@ var CONFIG = {
   THRESHOLDS: {
     STRONG: 75,
     NORMAL: 65,
-    WAIT:   52
+    WAIT:   52,
+    SWING_BUY: 72,
+    SWING_WATCH: 58
   },
 
   // Liquidity filter — skip illiquid counters
   MIN_AVG_VOLUME: 50000,
   MIN_PRICE: 20,
+  SWING_MAX_PRICE: 0,   // 0 = no cap; set via Settings sheet to price-limit swing setups
 
   // ---------------------------------------------------------------
   // Market hours (IST)
@@ -123,6 +147,9 @@ var CONFIG = {
     MIN_SCORE: 75,
     EMAIL: ''                 // blank = use the deploying account's email
   },
+
+  // The installable phone app (website/). Used for the one-tap connect link.
+  APP_SITE_URL: 'https://vinay-trade-desk.web.app/',
 
   VERSION: '1.0.0'
 };
@@ -161,8 +188,28 @@ function clearLiveDashboardCache_() {
     'dashboard',
     'setting_PROVIDER',
     'setting_DASHBOARD_CACHE_SECONDS',
+    'setting_DASHBOARD_CLOSED_CACHE_SECONDS',
     'setting_LIVE_REFRESH_SECONDS',
-    'setting_DASHBOARD_MIN_SCORE'
+    'setting_DASHBOARD_SCAN_LIMIT',
+    'setting_DASHBOARD_MIN_SCORE',
+    'setting_SWING_MAX_PRICE',
+    'setting_DASHBOARD_INTELLIGENCE_LIMIT',
+    'setting_DASHBOARD_INTELLIGENCE_MODE',
+    'setting_SWING_MIN_SCORE',
+    'setting_FINANCIAL_STATUS_PROVIDER',
+    'setting_FINANCIAL_FALLBACK_PROVIDER',
+    'setting_NEWS_PROVIDER',
+    'setting_SENTIMENT_PROVIDER',
+    'setting_GEMINI_MODEL',
+    'setting_GOOGLE_NEWS_DAYS',
+    'setting_SCREENER_MODE',
+    'setting_NSE_PUBLIC_QUOTE_MODE',
+    'setting_NSE_PUBLIC_QUOTE_CACHE_SECONDS',
+    'setting_NSE_PUBLIC_EXTRA_QUOTE_LIMIT',
+    'setting_CORPORATE_ANNOUNCEMENT_LIMIT',
+    'setting_REUTERS_FINANCIALS_ENDPOINT',
+    'setting_REUTERS_FINANCIALS_METHOD',
+    'setting_REUTERS_RIC_SUFFIX'
   ]);
 }
 

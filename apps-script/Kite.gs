@@ -148,13 +148,13 @@ function kiteConnectionStatus_() {
   if (ready) {
     note = 'Kite Connect feed - live quote snapshots with current 5-minute candles';
   } else if (hasApp) {
-    note = 'Kite daily login is required - using delayed Yahoo Finance instead';
+    note = 'Kite daily login is required - using NSE public quote + Yahoo candles fallback';
   } else {
-    note = 'Kite API key and secret are missing - using delayed Yahoo Finance instead';
+    note = 'Kite API key and secret are missing - using NSE public quote + Yahoo candles fallback';
   }
   return {
     selected: 'KITE',
-    active: ready ? 'KITE' : 'YAHOO',
+    active: ready ? 'KITE' : 'NSE_PUBLIC',
     live: ready,
     credentialsReady: ready,
     loginRequired: hasApp && !ready,

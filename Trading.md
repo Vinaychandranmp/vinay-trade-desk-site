@@ -347,3 +347,64 @@ signals, paper trades, backtests, or triggers.
 The setup functions now write their completion message to the Apps Script
 Execution log instead of opening a spreadsheet alert, preventing a modal dialog
 from blocking completion when the function is run from the Apps Script editor.
+
+## Phone App, Stock Management and Trade Alerts
+
+Added three features on top of the scanner:
+
+- **Stocks tab** in the website: add stocks by NSE symbol (name auto-filled
+  from the data feed, typos rejected unless "Add anyway"), paste a list copied
+  from Excel, enable/disable, move to the top, remove, and edit
+  `DASHBOARD_SCAN_LIMIT`. Writes go to the `Stocks` sheet.
+- **My trades tab**: "I bought this" on intraday/swing signal cards, or a
+  manual Add trade. Records intraday/swing, long/short, entry, quantity,
+  target and stop loss in the new `MyTrades` sheet; shows live P&L, a
+  stop-to-target progress bar, and lets you edit, close (with exit price) or
+  delete.
+- **Target / stop-loss alerts**: `myTradesScheduled` runs every minute in
+  market hours (installed by Install auto triggers, or automatically on the
+  first trade) and alerts once per level via Firebase push, Telegram and/or
+  email. Undelivered alerts are retried up to five times.
+
+New Apps Script files: `AppApi.gs` (key-protected `doPost` API),
+`MyTrades.gs`, `Notify.gs`. The private API requires `APP_ACCESS_KEY`
+(menu: Phone app & alerts > Show app access key).
+
+The website is now an installable PWA (`manifest.webmanifest`, `sw.js`,
+`icons/`) and can be deployed to Firebase Hosting with the new root
+`firebase.json`; Cloudflare Pages still works. On hosts without the Cloudflare
+`/api/dashboard` bridge the site switches to the direct Apps Script API for
+the session.
+
+Also fixed a display bug: elements marked `hidden` (the "Loading signals"
+spinner and the empty error box) stayed visible because component CSS set
+`display`; a global `[hidden] { display: none !important; }` rule fixes it.
+
+Firebase: created project `vinay-trade-desk` (Spark plan) with web app
+"Trade Desk"; its public web config is in `website/site-config.js` and
+`.firebaserc` points the CLI at it. The website is live at
+https://vinay-trade-desk.web.app (deploy: `npx firebase-tools deploy --only
+hosting`). Push uses Firebase's default web-push (VAPID) key, so
+`pushVapidKey` can stay blank. Still to do in the console: generate the
+service-account key and paste it into the sheet menu (Connect Firebase push).
+
+Apps Script is now linked with clasp (`.clasp.json`, git-ignored; rootDir
+`apps-script`). Pushed the code and published web-app versions 32 and 33 on the
+existing deployment, so the `/exec` URL is unchanged. Push sending uses the
+service account `trade-desk-push@vinay-trade-desk.iam.gserviceaccount.com`
+(role: Firebase Cloud Messaging API Admin only); its key is in the git-ignored
+`apps-script/Secrets.gs` and is copied into the `FCM_SERVICE_ACCOUNT` Script
+Property on first run. Opening My trades in the app now starts the price
+monitor trigger if it is missing. The sheet menu's "Show app access key" also
+shows a one-tap phone connect link (`https://vinay-trade-desk.web.app/#connect=...`).
+
+## Documentation, Tests and Multi-Computer Workflow
+
+README.md now starts with a system diagram, a repository map, setup steps for
+working from any computer (clone, `clasp login`, `firebase login`, create
+`.clasp.json`), a "where to change the logic" table pointing at the exact
+files and functions, the deploy commands, and where every secret lives.
+`tests/apps-script.test.js` runs the backend logic in Node with fake Google
+services (`node tests/apps-script.test.js`). `.claspignore` keeps
+`Secrets.gs` out of uploads; its push-sender key already lives in Script
+Properties, and web-app version 34 removed the file from Apps Script.

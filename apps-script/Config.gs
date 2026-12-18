@@ -17,7 +17,8 @@ var CONFIG = {
     BACKTEST:     'Backtest',
     SETTINGS:     'Settings',
     LOG:          'Log',
-    MY_TRADES:    'MyTrades'
+    MY_TRADES:    'MyTrades',
+    MY_IPOS:      'MyIPOs'
   },
 
   // ---------------------------------------------------------------
@@ -150,6 +151,10 @@ var CONFIG = {
 
   // The installable phone app (website/). Used for the one-tap connect link.
   APP_SITE_URL: 'https://vinay-trade-desk.web.app/',
+
+  // NSE IPO data, copied every 15 min (weekdays) by the GitHub Actions job
+  // .github/workflows/ipo-data.yml, because NSE blocks Google's servers.
+  IPO_DATA_URL: 'https://raw.githubusercontent.com/Vinaychandranmp/vinay-trade-desk-site/ipo-data/ipo-board.json',
 
   VERSION: '1.0.0'
 };

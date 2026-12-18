@@ -65,6 +65,7 @@
           <button class="mode-button active" type="button" data-mode="INTRADAY">Intraday</button>
           <button class="mode-button" type="button" data-mode="SWING">Swing</button>
           <button class="mode-button" type="button" data-mode="INTELLIGENCE">Results &amp; news</button>
+          <button class="mode-button" type="button" data-mode="IPO">IPOs<span class="mode-count" id="ipoCount" hidden></span></button>
           <button class="mode-button" type="button" data-mode="TRADES">My trades<span class="mode-count" id="tradesCount" hidden></span></button>
           <button class="mode-button" type="button" data-mode="STOCKS">Stocks</button>
         </div>
@@ -147,6 +148,66 @@
       <footer class="dialog-actions">
         <button class="button-link" type="button" data-close-dialog>Cancel</button>
         <button class="button-primary" type="submit">Close trade</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="sheet-dialog" id="ipoDialog" aria-labelledby="ipoDialogTitle">
+    <form class="dialog-form" id="ipoForm" novalidate>
+      <header class="dialog-head">
+        <div><p class="eyebrow">IPO application</p><h2 id="ipoDialogTitle">Mark as applied</h2></div>
+        <button class="icon-button" type="button" data-close-dialog aria-label="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+      </header>
+      <p class="form-hint" id="ipoDialogBand"></p>
+      <div class="form-grid">
+        <label class="field">Symbol
+          <input name="symbol" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="e.g. APPLCONTNR" required>
+        </label>
+        <label class="field">Company
+          <input name="company" autocomplete="off" placeholder="Company name">
+        </label>
+        <label class="field">Bid price (Rs) <small>cut-off = upper price</small>
+          <input name="bidPrice" type="number" inputmode="decimal" step="0.05" min="0" required>
+        </label>
+        <label class="field">Shares per lot
+          <input name="lotSize" type="number" inputmode="numeric" step="1" min="1" required>
+        </label>
+        <label class="field">Lots applied
+          <input name="lots" type="number" inputmode="numeric" step="1" min="1" value="1" required>
+        </label>
+        <label class="field">Bidding closes
+          <input name="closeDate" type="date">
+        </label>
+        <label class="field field--wide"><span>Notes <small>optional</small></span>
+          <input name="notes" maxlength="300" autocomplete="off" placeholder="e.g. applied from Upstox, UPI mandate approved">
+        </label>
+      </div>
+      <p class="ipo-amount" id="ipoAmount"></p>
+      <p class="form-error" id="ipoFormError" role="alert" hidden></p>
+      <footer class="dialog-actions">
+        <button class="button-link" type="button" data-close-dialog>Cancel</button>
+        <button class="button-primary" type="submit" id="ipoFormSubmit">Save application</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="sheet-dialog sheet-dialog--small" id="ipoResultDialog" aria-labelledby="ipoResultTitle">
+    <form class="dialog-form" id="ipoResultForm" novalidate>
+      <header class="dialog-head">
+        <div><p class="eyebrow">IPO</p><h2 id="ipoResultTitle">Shares allotted</h2></div>
+        <button class="icon-button" type="button" data-close-dialog aria-label="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+      </header>
+      <label class="field" id="ipoSharesField">Shares allotted
+        <input name="shares" type="number" inputmode="numeric" step="1" min="1">
+      </label>
+      <label class="field"><span id="ipoPriceLabel">Allotment price (Rs)</span>
+        <input name="price" type="number" inputmode="decimal" step="0.05" min="0" required>
+      </label>
+      <p class="form-hint" id="ipoResultHint"></p>
+      <p class="form-error" id="ipoResultError" role="alert" hidden></p>
+      <footer class="dialog-actions">
+        <button class="button-link" type="button" data-close-dialog>Cancel</button>
+        <button class="button-primary" type="submit">Save</button>
       </footer>
     </form>
   </dialog>

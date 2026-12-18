@@ -57,6 +57,10 @@ function runAppAction_(action, body) {
     case 'updateTrade':     return api_updateTrade_(body);
     case 'closeTrade':      return api_closeTrade_(body);
     case 'deleteTrade':     return api_deleteTrade_(body);
+    case 'listMyIpos':      return api_listMyIpos_();
+    case 'addMyIpo':        return api_addMyIpo_(body);
+    case 'updateMyIpo':     return api_updateMyIpo_(body);
+    case 'deleteMyIpo':     return api_deleteMyIpo_(body);
     case 'registerPush':    return api_registerPush_(body);
     case 'unregisterPush':  return api_unregisterPush_(body);
     case 'testAlert':       return api_testAlert_();

@@ -7,7 +7,7 @@
  *
  * Bump CACHE_VERSION when you want every installed copy to drop its cache. */
 
-var CACHE_VERSION = 'vtd-shell-v1';
+var CACHE_VERSION = 'vtd-shell-v2';
 var APP_SHELL = [
   './',
   'index.html',

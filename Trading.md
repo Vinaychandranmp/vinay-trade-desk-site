@@ -408,3 +408,21 @@ files and functions, the deploy commands, and where every secret lives.
 services (`node tests/apps-script.test.js`). `.claspignore` keeps
 `Secrets.gs` out of uploads; its push-sender key already lives in Script
 Properties, and web-app version 34 removed the file from Apps Script.
+
+## IPOs
+
+Added an **IPOs** tab: open, closed-not-listed and upcoming NSE IPOs with price
+band, lot size, cost per lot, category subscription, prospectus link, an
+allotment chance (~1 / retail subscription) and a listing-profit chance from
+`IpoModel.gs` (361 mainboard IPOs since 2023, by final subscription band).
+"Apply on Upstox" opens the broker (`ipoApplyUrl` in `site-config.js`);
+applications are stored in the new **MyIPOs** sheet and move through
+Applied, Allotted, Not allotted, Withdrawn and Sold, with Undo, P&L and
+"Track with alerts" into My trades. Allotment-due and listing-day reminders
+run once a day from the My trades monitor.
+
+NSE stalls requests from Google's servers (a single Apps Script fetch ran to
+the 6-minute limit), so IPO data is relayed by GitHub Actions
+(`tools/fetch-ipo-board.js`, `.github/workflows/ipo-data.yml`) to the
+`ipo-data` branch and read from `CONFIG.IPO_DATA_URL`.
+`tools/build-ipo-model.js` rebuilds the odds model.

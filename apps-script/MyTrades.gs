@@ -373,6 +373,8 @@ function stockNameFor_(symbol) {
 function myTradesScheduled() {
   const status = marketStatus();
   if (status.state !== 'OPEN' && status.state !== 'LATE') return;
+  // IPO allotment / listing-day reminders: once a day, never blocks trade alerts.
+  try { checkIpoReminders_(); } catch (e) { logLine('WARN', 'IPO reminders failed: ' + e); }
   checkMyTrades_({});
 }
 

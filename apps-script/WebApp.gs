@@ -19,6 +19,15 @@ function doGet(e) {
     return dashboardApiOutput_(data, callback);
   }
 
+  // Open and upcoming IPOs with subscription and odds (public NSE data).
+  if (page === 'ipos') {
+    const callback = jsonpCallback_(params.callback);
+    const data = safeDashboardPayload_(function () {
+      return getIpoBoard_(params.refresh === '1');
+    });
+    return dashboardApiOutput_(data, callback);
+  }
+
   // Lightweight JSON endpoint, useful for a mobile app or a widget later.
   if (page === 'api') {
     const callback = jsonpCallback_(params.callback);

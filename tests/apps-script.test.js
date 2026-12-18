@@ -18,6 +18,9 @@ const assert = require('assert');
 const SRC = process.argv[2] || path.join(__dirname, '..', 'apps-script');
 
 // ---------------- Fake spreadsheet ----------------
+// Like Google Sheets, a leading apostrophe forces text and is not stored.
+const cell = v => (typeof v === 'string' && v.charAt(0) === "'" ? v.slice(1) : v);
+
 class FakeRange {
   constructor(sheet, row, col, nr, nc) { Object.assign(this, { sheet, row, col, nr, nc }); }
   getValues() {
@@ -37,11 +40,11 @@ class FakeRange {
     values.forEach((line, r) => {
       assert.strictEqual(line.length, this.nc, 'setValues col count at row ' + (this.row + r));
       const target = this.sheet.ensureRow(this.row + r);
-      line.forEach((v, c) => { target[this.col - 1 + c] = v; });
+      line.forEach((v, c) => { target[this.col - 1 + c] = cell(v); });
     });
     return this;
   }
-  setValue(v) { this.sheet.ensureRow(this.row)[this.col - 1] = v; return this; }
+  setValue(v) { this.sheet.ensureRow(this.row)[this.col - 1] = cell(v); return this; }
   setFontWeight() { return this; }
   setBackground() { return this; }
   setFontColor() { return this; }
@@ -64,7 +67,7 @@ class FakeSheet {
     return new FakeRange(this, a, b, c || 1, d || 1);
   }
   getDataRange() { return new FakeRange(this, 1, 1, this.getLastRow(), Math.max(1, ...this.rows.map(r => r.length))); }
-  appendRow(values) { this.rows[this.getLastRow()] = values.slice(); }
+  appendRow(values) { this.rows[this.getLastRow()] = values.map(cell); }
   deleteRow(n) { this.rows.splice(n - 1, 1); }
   moveRows(range, dest) {
     const moved = this.rows.splice(range.row - 1, range.nr);
@@ -142,12 +145,15 @@ const Utilities = {
 let quotes = {};
 const fetchLog = [];
 let fcmMode = 'ok';
+const nseFixtures = {}; // NSE response shapes, filled by the IPO tests
+let ipoRelay = null;    // what the GitHub relay file serves (null = not published yet)
 function response(code, body) { return { getResponseCode: () => code, getContentText: () => JSON.stringify(body) }; }
 const UrlFetchApp = {
   fetch: (url, opts) => {
     fetchLog.push({ url, opts });
     if (url.indexOf('oauth2.googleapis.com/token') !== -1) return response(200, { access_token: 'ya29.fake', expires_in: 3599 });
     if (url.indexOf('api.telegram.org') !== -1) return response(200, { ok: true, result: { message_id: 1 } });
+    if (url.indexOf('raw.githubusercontent.com') !== -1) return ipoRelay ? response(200, ipoRelay) : response(404, {});
     throw new Error('unexpected fetch ' + url);
   },
   fetchAll: reqs => reqs.map(r => {
@@ -157,6 +163,10 @@ const UrlFetchApp = {
       if (fcmMode === 'stale' && body.message.token.indexOf('stale') !== -1) return response(404, { error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } });
       if (fcmMode === 'down') return response(503, { error: 'unavailable' });
       return response(200, { name: 'projects/p/messages/1' });
+    }
+    if (r.url.indexOf('nseindia.in/api/') !== -1) {
+      const key = Object.keys(nseFixtures).find(k => r.url.indexOf(k) !== -1);
+      return key ? response(200, nseFixtures[key]) : response(404, {});
     }
     throw new Error('unexpected fetchAll ' + r.url);
   })
@@ -386,5 +396,138 @@ const resetKey = G.resetAppAccessKey_();
 assert.strictEqual(post({ action: 'ping', key: 'vtd-seeded-key-123' }).code, 'AUTH', 'menu reset wins over seed');
 assert.ok(post({ action: 'ping', key: resetKey }).ok);
 assert.strictEqual(G.appConnectLink_('vtd-x'), 'https://vinay-trade-desk.web.app/#connect=vtd-x');
+
+// ---------------- IPOs ----------------
+const IKEY = resetKey;
+const nseDay = offset => {
+  const d = new Date(Date.now() + offset * 86400e3);
+  const ist = new Date(d.getTime() + 330 * 60000);
+  return pad(ist.getUTCDate()) + '-' + MONTHS[ist.getUTCMonth()] + '-' + ist.getUTCFullYear();
+};
+Object.assign(nseFixtures, {
+  'ipo-current-issue': [
+    { symbol: 'TESTIPO', companyName: 'Test Industries Limited', series: 'EQ', issuePrice: 'Rs.100 to Rs.105',
+      issueStartDate: nseDay(-1), issueEndDate: nseDay(1), issueType: 'Fresh Issue', status: 'Active', noOfTotalMeantcons: '45.5' },
+    { symbol: 'SMALLCO', companyName: 'Small Co Limited', series: 'SME', issuePrice: 'Rs.50 to Rs.52',
+      issueStartDate: nseDay(-1), issueEndDate: nseDay(1), status: 'Active', noOfTotalMeantcons: '3.1' },
+    { symbol: 'DONEIPO', companyName: 'Done Bidding Limited', series: 'EQ', issuePrice: 'Rs.60 to Rs.64',
+      issueStartDate: nseDay(-5), issueEndDate: nseDay(-2), status: 'Active', noOfTotalMeantcons: '120.4' }
+  ],
+  'all-upcoming-issues': [
+    { symbol: 'NEXTIPO', companyName: 'Next Big Limited', series: 'EQ', issuePrice: 'Rs.200 to Rs.210',
+      issueStartDate: nseDay(3), issueEndDate: nseDay(5) }
+  ],
+  'ipo-detail?symbol=TESTIPO': {
+    issueInfo: { dataList: [
+      { title: 'Bid Lot', value: '142 Equity Shares and in multiples thereof' },
+      { title: 'Red Herring Prospectus', value: 'https://nsearchives.nseindia.com/content/ipo/RHP_TESTIPO.zip' }] },
+    activeCat: { dataList: [
+      { category: 'Qualified Institutional Buyers(QIBs)', noOfTotalMeant: '80.2' },
+      { category: 'Non Institutional Investors', noOfTotalMeant: '30.4' },
+      { category: 'Retail Individual Investors(RIIs)', noOfTotalMeant: '20' },
+      { category: 'Total', noOfTotalMeant: '45.5' }] }
+  }
+});
+
+// Relay not published yet: a clear error, never a hang.
+ipoRelay = null;
+assert.throws(() => G.getIpoBoard_(true), /not published yet/);
+const noData = JSON.parse(G.doGet({ parameter: { page: 'ipos' } }).text);
+assert.strictEqual(noData.ok, false);
+assert.match(noData.error, /not published yet/);
+
+ipoRelay = {
+  fetchedAt: new Date(Date.now() - 7 * 60000).toISOString(),
+  current: nseFixtures['ipo-current-issue'],
+  upcoming: nseFixtures['all-upcoming-issues'],
+  details: { TESTIPO: nseFixtures['ipo-detail?symbol=TESTIPO'] }
+};
+let board = G.getIpoBoard_(true);
+assert.ok(board.ok);
+assert.strictEqual(board.issues.map(i => i.symbol + ':' + i.status).join(' '),
+  'TESTIPO:OPEN SMALLCO:OPEN DONEIPO:CLOSED NEXTIPO:UPCOMING', 'open first, then closed (awaiting listing), then upcoming');
+assert.strictEqual(board.dataAgeMin, 7, 'board reports how old the relay data is');
+assert.strictEqual(board.issues.find(i => i.symbol === 'DONEIPO').listing.band, '100×+', 'closed IPO uses its final subscription');
+const testIpo = board.issues.find(i => i.symbol === 'TESTIPO');
+assert.strictEqual(testIpo.segment, 'Mainboard');
+assert.strictEqual(testIpo.lotSize, 142);
+assert.strictEqual(testIpo.priceLow, 100);
+assert.strictEqual(testIpo.priceHigh, 105);
+assert.strictEqual(testIpo.subscription.retail, 20);
+assert.strictEqual(testIpo.subscription.qib, 80.2);
+assert.strictEqual(testIpo.subscription.nii, 30.4);
+assert.strictEqual(testIpo.allotment.oneIn, 20);
+assert.strictEqual(testIpo.allotment.pct, 5);
+const band30 = G.IPO_MODEL_.bands.find(b => b.minTimes === 30);
+assert.strictEqual(testIpo.listing.pctProfit, band30.pctProfit, 'listing odds come from the 30-100x band');
+assert.strictEqual(testIpo.listing.n, band30.n);
+assert.strictEqual(testIpo.prospectusUrl, 'https://nsearchives.nseindia.com/content/ipo/RHP_TESTIPO.zip');
+assert.strictEqual(testIpo.sessions, G.workingDaysBetween_(testIpo.openDate, testIpo.closeDate));
+assert.strictEqual(board.issues.find(i => i.symbol === 'SMALLCO').listing, null, 'no listing model for SME');
+assert.strictEqual(board.issues.find(i => i.symbol === 'NEXTIPO').allotment, null, 'no odds before bidding opens');
+assert.strictEqual(G.addWorkingDays_('2026-12-18', 1), '2026-12-21', 'Friday + 1 working day = Monday');
+assert.strictEqual(G.addWorkingDays_('2026-12-18', 3), '2026-12-23');
+assert.strictEqual(JSON.parse(G.doGet({ parameter: { page: 'ipos' } }).text).issues.length, 4, 'public ?page=ipos feed');
+assert.strictEqual(G.getIpoBoard_(false).fromCache, true, 'board is cached');
+
+// Apply, duplicate guard, allotted -> listed P&L -> sold
+const isoDay = offset => G.istDate_(new Date(Date.now() + offset * 86400e3));
+let mine = post({ action: 'addMyIpo', key: IKEY, symbol: 'TESTIPO', company: 'Test Industries Limited', segment: 'Mainboard',
+  priceLow: 100, priceHigh: 105, bidPrice: 105, lotSize: 142, lots: 1, closeDate: isoDay(-10) });
+assert.ok(mine.ok, JSON.stringify(mine));
+let app = mine.applications.find(a => a.symbol === 'TESTIPO');
+assert.strictEqual(app.status, 'APPLIED');
+assert.strictEqual(app.amount, 14910);
+assert.strictEqual(app.allotmentDate, G.addWorkingDays_(isoDay(-10), 1), 'dates survive the sheet round trip as text');
+assert.strictEqual(app.resultDue, true);
+assert.match(post({ action: 'addMyIpo', key: IKEY, symbol: 'TESTIPO', bidPrice: 105, lotSize: 142, lots: 1 }).error, /already marked/);
+assert.match(post({ action: 'addMyIpo', key: IKEY, symbol: 'X', bidPrice: 105, lotSize: 142, lots: 1.5 }).error, /whole number/);
+assert.match(post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'bogus' }).error, /Unknown IPO action/);
+
+mine = post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'allotted' });
+assert.ok(mine.ok, JSON.stringify(mine));
+quote('TESTIPO', 130, []);
+mine = post({ action: 'listMyIpos', key: IKEY });
+app = mine.applications.find(a => a.symbol === 'TESTIPO');
+assert.strictEqual(app.status, 'ALLOTTED');
+assert.strictEqual(app.sharesAllotted, 142, 'defaults to one lot');
+assert.strictEqual(app.ltp, 130);
+assert.strictEqual(app.pnl, 3550, '(130 - 105) x 142');
+assert.match(post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'edit', lots: 2 }).error, /waiting for allotment/);
+mine = post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'sold', sellPrice: 128 });
+app = mine.applications.find(a => a.symbol === 'TESTIPO');
+assert.strictEqual(app.status, 'SOLD');
+assert.strictEqual(app.pnl, 3266, '(128 - 105) x 142');
+
+// Not allotted, then summary
+mine = post({ action: 'addMyIpo', key: IKEY, symbol: 'SMALLCO', bidPrice: 52, lotSize: 2400, lots: 1, closeDate: isoDay(-2) });
+const small = mine.applications.find(a => a.symbol === 'SMALLCO');
+mine = post({ action: 'updateMyIpo', key: IKEY, id: small.id, change: 'notAllotted' });
+assert.strictEqual(mine.applications.find(a => a.symbol === 'SMALLCO').status, 'NOT_ALLOTTED');
+assert.strictEqual(mine.summary.allotted, 1);
+assert.strictEqual(mine.summary.notAllotted, 1);
+assert.strictEqual(mine.summary.yourAllotmentRatePct, 50);
+assert.strictEqual(mine.summary.realisedPnl, 3266);
+mine = post({ action: 'updateMyIpo', key: IKEY, id: small.id, change: 'reopen' });
+assert.strictEqual(mine.applications.find(a => a.symbol === 'SMALLCO').status, 'APPLIED', 'a wrong mark can be undone');
+
+// Reminders: once per day, allotment due -> one alert
+fcmMode = 'ok';
+mails.length = 0;
+mine = post({ action: 'addMyIpo', key: IKEY, symbol: 'PENDIPO', bidPrice: 300, lotSize: 50, lots: 1, closeDate: isoDay(-5) });
+delete store.IPO_REMINDERS_DATE;
+G.checkIpoReminders_();
+assert.ok(mails.some(m => /IPO allotment out/.test(m.subject) && /PENDIPO/.test(m.body)), 'allotment reminder sent');
+const remindersSent = mails.length;
+delete store.IPO_REMINDERS_DATE;
+G.checkIpoReminders_();
+assert.strictEqual(mails.length, remindersSent, 'each reminder is sent once');
+assert.strictEqual(G.checkIpoReminders_().skipped, true, 'runs once per day');
+
+const pend = post({ action: 'listMyIpos', key: IKEY }).applications.find(a => a.symbol === 'PENDIPO');
+mine = post({ action: 'deleteMyIpo', key: IKEY, id: pend.id });
+assert.ok(!mine.applications.some(a => a.symbol === 'PENDIPO'));
+assert.strictEqual(post({ action: 'deleteMyIpo', key: IKEY, id: pend.id }).ok, false);
+assert.ok(!lockHeld, 'lock released after IPO actions');
 
 console.log('\nALL BACKEND CHECKS PASSED');

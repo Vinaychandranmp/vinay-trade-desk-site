@@ -22,7 +22,17 @@
     closingTradeId: null,
     stockQuery: '',
     failedStocks: [],
-    connectMessage: ''
+    connectMessage: '',
+    ipoBoard: null,
+    ipoLoading: false,
+    ipoError: '',
+    ipoLoadedAt: 0,
+    ipoTimer: null,
+    myIpos: null,
+    myIposLoading: false,
+    myIposError: '',
+    ipoEditingId: null,
+    ipoResult: null
   };
 
   var refreshButton = document.getElementById('refreshButton');
@@ -54,7 +64,7 @@
   function setLoading(loading) {
     state.loading = loading;
     refreshButton.disabled = loading;
-    loadingState.hidden = !loading || isPrivateMode();
+    loadingState.hidden = !loading || hasOwnScreen();
     if (loading) setConnection('loading', 'Scanning market');
   }
 
@@ -223,7 +233,7 @@
     document.getElementById('intelCount').textContent = coverage.requested ? (coverage.news + '/' + coverage.requested) : '-';
     // Private tabs have their own data; re-rendering them on every market
     // refresh would wipe anything half-typed in the Stocks form.
-    if (isPrivateMode()) return;
+    if (hasOwnScreen()) return;
     renderFilters();
     renderSignals();
   }
@@ -270,6 +280,13 @@
         { value: 'DISABLED', label: 'Disabled' }
       ];
     }
+    if (mode === 'IPO') {
+      return [
+        { value: 'OPEN', label: 'Open now' },
+        { value: 'UPCOMING', label: 'Upcoming' },
+        { value: 'MINE', label: 'My applications' }
+      ];
+    }
     return [
       { value: 'ACTIONABLE', label: 'Actionable' },
       { value: 'BUY', label: 'Buy' },
@@ -280,6 +297,7 @@
 
   function renderSignals() {
     if (isPrivateMode()) renderPrivateMode();
+    else if (state.mode === 'IPO') renderIpos();
     else if (state.mode === 'SWING') renderSwingSignals();
     else if (state.mode === 'INTELLIGENCE') renderIntelligence();
     else renderIntradaySignals();
@@ -616,10 +634,13 @@
   // Workspace modes (tabs) and #hash navigation
   // =====================================================================
 
-  var MODE_HASHES = { INTRADAY: 'intraday', SWING: 'swing', INTELLIGENCE: 'news', TRADES: 'trades', STOCKS: 'stocks' };
+  var MODE_HASHES = { INTRADAY: 'intraday', SWING: 'swing', INTELLIGENCE: 'news', IPO: 'ipo', TRADES: 'trades', STOCKS: 'stocks' };
   var PRIVATE_MODES = { TRADES: true, STOCKS: true };
+  // Tabs that load and render their own data (not the market scan).
+  var OWN_SCREEN_MODES = { TRADES: true, STOCKS: true, IPO: true };
 
   function isPrivateMode(mode) { return !!PRIVATE_MODES[mode || state.mode]; }
+  function hasOwnScreen(mode) { return !!OWN_SCREEN_MODES[mode || state.mode]; }
 
   /* On phones the tab bar scrolls sideways. Keep the active tab in view by
    * scrolling the bar only, never the page. */
@@ -635,6 +656,10 @@
 
   function modeFromHash() {
     var hash = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
+    if (hash === 'my-ipos') { // link from an IPO reminder notification
+      state.filter = 'MINE';
+      return 'IPO';
+    }
     var found = null;
     Object.keys(MODE_HASHES).forEach(function (mode) { if (MODE_HASHES[mode] === hash) found = mode; });
     return found;
@@ -649,7 +674,7 @@
       item.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
     revealActiveMode();
-    loadingState.hidden = !state.loading || isPrivateMode();
+    loadingState.hidden = !state.loading || hasOwnScreen();
     if (!(options && options.keepHash) && window.history && window.history.replaceState) {
       window.history.replaceState(null, '', '#' + MODE_HASHES[mode]);
     }
@@ -663,6 +688,13 @@
       stopTradesTimer();
     }
     if (mode === 'STOCKS' && hasAccessKey() && !state.stocks) loadStocks();
+    if (mode === 'IPO') {
+      startIpoTimer();
+      if (!state.ipoBoard || isIpoBoardStale()) loadIpoBoard(false);
+      if (hasAccessKey()) loadMyIpos({ silent: true });
+    } else {
+      stopIpoTimer();
+    }
   }
 
   // =====================================================================
@@ -725,6 +757,8 @@
     storageSet(KEY_STORAGE, '');
     state.trades = null;
     state.stocks = null;
+    state.myIpos = null;
+    state.myIposError = '';
     state.tradesError = '';
     state.stocksError = '';
     updateTradesCount();
@@ -740,7 +774,9 @@
   }
 
   function renderConnectPanel() {
-    var purpose = state.mode === 'STOCKS' ? 'change your stock list' : 'mark your trades and get target alerts';
+    var purpose = state.mode === 'STOCKS' ? 'change your stock list'
+      : state.mode === 'IPO' ? 'record your IPO applications and allotments'
+      : 'mark your trades and get target alerts';
     return '<section class="panel panel--wide connect-panel">' +
       '<h2><i data-lucide="key-round" aria-hidden="true"></i>Connect this device</h2>' +
       '<p>To ' + purpose + ' from this device, paste your app access key once. Find it in your Google Sheet under ' +
@@ -769,6 +805,7 @@
       toast('This device is connected.');
       loadTrades({ silent: true });
       if (state.mode === 'STOCKS') loadStocks();
+      if (state.mode === 'IPO') loadMyIpos();
       resumePush();
     } catch (error) {
       storageSet(KEY_STORAGE, '');
@@ -1356,12 +1393,570 @@
   }
 
   // ---------------------------------------------------------------------
+  // IPOs: open / upcoming board (public) and my applications (private)
+  // ---------------------------------------------------------------------
+
+  var IPO_STATUS_LABELS = { APPLIED: 'Applied', ALLOTTED: 'Allotted', NOT_ALLOTTED: 'Not allotted', WITHDRAWN: 'Withdrawn', SOLD: 'Sold' };
+  var IPO_STATUS_TONES = { APPLIED: 'wait', ALLOTTED: 'buy', NOT_ALLOTTED: 'sell', WITHDRAWN: 'closed', SOLD: 'closed' };
+
+  async function loadIpoBoard(force) {
+    if (state.ipoLoading) return;
+    state.ipoLoading = true;
+    if (state.mode === 'IPO' && !state.ipoBoard) renderSignals();
+    try {
+      var separator = config.appUrl.indexOf('?') === -1 ? '?' : '&';
+      var response = await fetch(config.appUrl + separator + 'page=ipos' + (force ? '&refresh=1' : ''), {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined
+      });
+      var text = await response.text();
+      var data;
+      try {
+        data = JSON.parse(text);
+      } catch (parseError) {
+        throw new Error('Apps Script did not return IPO data (HTTP ' + response.status + '). Deploy the latest Apps Script version.');
+      }
+      if (!data.ok) throw new Error(data.error || 'IPO data is unavailable right now.');
+      state.ipoBoard = data;
+      state.ipoLoadedAt = Date.now();
+      state.ipoError = '';
+      if (force) toast('IPO list refreshed.');
+    } catch (error) {
+      state.ipoError = error.name === 'TimeoutError' ? 'IPO data took too long to load. Try again.' : (error.message || 'Could not load IPOs.');
+      if (force) toast(state.ipoError, 'error');
+    } finally {
+      state.ipoLoading = false;
+      updateIpoCount();
+      if (state.mode === 'IPO') renderSignals();
+    }
+  }
+
+  function isIpoBoardStale() { return Date.now() - state.ipoLoadedAt > 5 * 60000; }
+
+  function startIpoTimer() {
+    stopIpoTimer();
+    state.ipoTimer = window.setInterval(function () {
+      if (document.visibilityState === 'visible' && state.mode === 'IPO') loadIpoBoard(false);
+    }, 5 * 60000);
+  }
+
+  function stopIpoTimer() {
+    if (state.ipoTimer) window.clearInterval(state.ipoTimer);
+    state.ipoTimer = null;
+  }
+
+  async function loadMyIpos(options) {
+    options = options || {};
+    if (!hasAccessKey() || state.myIposLoading) return;
+    state.myIposLoading = true;
+    if (state.mode === 'IPO' && state.filter === 'MINE' && !state.myIpos) renderSignals();
+    try {
+      state.myIpos = await apiCall('listMyIpos');
+      state.myIposError = '';
+    } catch (error) {
+      state.myIposError = error.message;
+      if (!options.silent) toast(error.message, 'error');
+    } finally {
+      state.myIposLoading = false;
+      if (state.mode === 'IPO') renderSignals();
+    }
+  }
+
+  function updateIpoCount() {
+    var badge = document.getElementById('ipoCount');
+    var open = state.ipoBoard ? (state.ipoBoard.issues || []).filter(function (i) { return i.status === 'OPEN'; }).length : 0;
+    badge.hidden = !open;
+    badge.textContent = open ? String(open) : '';
+  }
+
+  function ipoFromBoard(symbol) {
+    return state.ipoBoard ? (state.ipoBoard.issues || []).filter(function (i) { return i.symbol === symbol; })[0] : null;
+  }
+
+  function myIpoFor(symbol) {
+    return state.myIpos ? (state.myIpos.applications || []).filter(function (a) {
+      return a.symbol === symbol && a.status !== 'WITHDRAWN';
+    })[0] : null;
+  }
+
+  function findMyIpo(id) {
+    return state.myIpos ? (state.myIpos.applications || []).filter(function (a) { return a.id === id; })[0] : null;
+  }
+
+  function renderIpos() {
+    if (state.filter === 'MINE') { renderMyIpos(); return; }
+    var board = state.ipoBoard;
+    if (!board) {
+      signalGrid.innerHTML = state.ipoError && !state.ipoLoading
+        ? errorPanel(state.ipoError, 'ipo-retry') +
+          '<div class="empty-state empty-state--wide">You can still record an application by hand under My applications.</div>'
+        : loadingPanel('Loading IPOs');
+      return;
+    }
+    var wanted = state.filter === 'UPCOMING' ? ['UPCOMING'] : ['OPEN', 'CLOSED'];
+    var issues = (board.issues || []).filter(function (i) { return wanted.indexOf(i.status) !== -1; });
+    var empty = state.filter === 'UPCOMING' ? 'No IPOs announced for the coming days yet.'
+      : 'No IPOs are open for bidding right now. See Upcoming.';
+    signalGrid.innerHTML = renderIpoHeader(board) +
+      (issues.length ? issues.map(function (i) { return renderIpoCard(i, board); }).join('')
+        : '<div class="empty-state empty-state--wide">' + escapeHtml(empty) + '</div>');
+  }
+
+  function renderIpoHeader(board) {
+    var m = board.model || {};
+    var overall = m.overall || {};
+    var stale = board.dataAgeMin != null && board.dataAgeMin > 90 && isIndianWeekdayDaytime();
+    return '<section class="panel panel--wide ipo-header"><div><h3>IPOs on NSE</h3><p>' +
+      'Official NSE data' + (board.dataAsOf ? ', updated ' + escapeHtml(board.dataAsOf) : '') + '. ' +
+      (m.sample ? 'Odds compare with ' + escapeHtml(m.sample) + ' mainboard IPOs since ' + escapeHtml(shortDate(m.since, true)) +
+        ': ' + escapeHtml(overall.pctProfit) + '% of them opened above the issue price. ' : '') +
+      'Past results, not a guarantee: nobody can know the exact listing price.</p>' +
+      (stale ? '<p class="panel-note panel-note--warn">This IPO data is ' + Math.round(board.dataAgeMin / 60) +
+        ' hours old. The GitHub relay that copies it from NSE may be paused (README › IPOs).</p>' : '') +
+      '</div><div class="panel-actions">' +
+      '<button class="button-link" type="button" data-action="ipo-refresh"' + (state.ipoLoading ? ' disabled' : '') +
+      '><i data-lucide="refresh-cw" aria-hidden="true"></i>Refresh</button></div></section>';
+  }
+
+  function renderIpoCard(i, board) {
+    var mine = myIpoFor(i.symbol);
+    var lotCost = i.lotSize && i.priceHigh ? i.lotSize * i.priceHigh : null;
+    var band = i.priceLow != null && i.priceHigh != null && i.priceLow !== i.priceHigh
+      ? 'Rs ' + wholeOrPaise(i.priceLow) + ' – ' + wholeOrPaise(i.priceHigh)
+      : i.priceHigh != null ? 'Rs ' + wholeOrPaise(i.priceHigh) : '-';
+    var when = i.status === 'OPEN'
+      ? (i.closeDate === board.today ? 'Closes today' : 'Closes ' + shortDate(i.closeDate)) +
+        (i.sessions ? ' · day ' + i.session + ' of ' + i.sessions : '')
+      : i.status === 'CLOSED'
+        ? 'Bidding closed · allotment ~' + shortDate(i.allotmentDate) + ' · listing ~' + shortDate(i.listingDate)
+        : 'Opens ' + shortDate(i.openDate) + ' · closes ' + shortDate(i.closeDate);
+    var tone = i.status === 'OPEN' ? 'buy' : i.status === 'CLOSED' ? 'wait' : 'watch';
+    var subs = i.subscription || {};
+    var subChips = [['Total', subs.total], ['Retail', subs.retail], ['QIB', subs.qib], ['NII', subs.nii]]
+      .filter(function (s) { return s[1] != null; })
+      .map(function (s) { return '<span>' + s[0] + ' <b>' + escapeHtml(formatTimes(s[1])) + '</b></span>'; }).join('');
+    return '<article class="signal-card ipo-card ipo-card--' + i.status.toLowerCase() + '">' +
+      '<header class="signal-card__head"><div><span class="signal-label signal-label--' + tone + '">' +
+      escapeHtml(i.segment + ' · ' + (i.status === 'OPEN' ? 'Open' : i.status === 'CLOSED' ? 'Closed' : 'Upcoming')) + '</span>' +
+      '<h2>' + escapeHtml(i.company) + '</h2><p>' + escapeHtml(i.symbol + (i.issueType ? ' · ' + i.issueType : '')) + '</p></div>' +
+      (subs.total != null ? '<div class="score"><strong>' + escapeHtml(formatTimes(subs.total)) + '</strong><span>subscribed</span></div>' : '') +
+      '</header>' +
+      '<div class="price-row"><strong>' + band + '</strong><span class="trade-status trade-status--' + tone + '">' + escapeHtml(when) + '</span></div>' +
+      '<dl class="trade-levels"><div><dt>Lot size</dt><dd>' + (i.lotSize ? escapeHtml(i.lotSize) + ' shares' : '-') + '</dd></div>' +
+      '<div><dt>1 lot costs</dt><dd>' + formatPrice(lotCost) + '</dd></div></dl>' +
+      (subChips ? '<div class="ipo-subs">' + subChips + '</div>' : '') +
+      renderIpoOdds(i, lotCost) +
+      (ipoCaveat(i) ? '<p class="ipo-caveat">' + escapeHtml(ipoCaveat(i)) + '</p>' : '') +
+      '<div class="card-actions">' + renderIpoActions(i, mine) + '</div></article>';
+  }
+
+  function renderIpoOdds(i, lotCost) {
+    if (i.status === 'UPCOMING') return '<p class="ipo-caveat">Odds appear once bidding opens and subscription data starts.</p>';
+    var items = [];
+    var a = i.allotment;
+    if (a) {
+      items.push(oddsItem('Allotment chance (1 lot)',
+        a.pct >= 100 ? 'Very high' : (a.pct < 10 ? a.pct.toFixed(1) : Math.round(a.pct)) + '%',
+        a.pct >= 100 ? 'Retail portion is not fully subscribed yet, so every valid retail bid would get shares.'
+          : a.oneIn <= 1 ? 'Retail is only ' + formatTimes(i.subscription.retail) + ' subscribed, so almost every valid retail bid gets a lot.'
+          : 'About 1 in ' + a.oneIn + ' retail applicants: retail is ' + formatTimes(i.subscription.retail) +
+            ' subscribed and winners get one lot each, by lottery.'));
+    }
+    var l = i.listing;
+    if (l) {
+      // Estimates in whole rupees: paisa would be false precision.
+      var gain = function (pct) { return lotCost ? formatSignedRupees(lotCost * pct / 100) : formatSignedPct(pct); };
+      var typical = Math.abs(l.medianGainPct) < 0.5 ? 'typically opened near the issue price'
+        : 'typical opening gain ' + formatSignedPct(l.medianGainPct) + (lotCost ? ' (' + gain(l.medianGainPct) + ' on 1 lot)' : '');
+      items.push(oddsItem('Chance of listing profit', Math.round(l.pctProfit) + '%',
+        l.n + ' past mainboard IPOs at ' + l.band + ' subscription ' + typical + '; middle half ' + gain(l.p25GainPct) + ' to ' +
+        gain(l.p75GainPct) + '. ' + Math.round(l.pctLoss) + '% opened below the issue price.'));
+    } else {
+      items.push(oddsItem('Chance of listing profit', '–', i.segment === 'SME'
+        ? 'No history model for SME IPOs: they are smaller, thinly traded and riskier.'
+        : i.segment === 'Mainboard' ? 'Not enough subscription data yet.' : 'Not modelled for ' + i.segment + ' units.'));
+    }
+    return '<div class="ipo-odds">' + items.join('') + '</div>';
+  }
+
+  function oddsItem(label, value, detail) {
+    return '<div class="odds-item"><span>' + escapeHtml(label) + '</span><strong>' + escapeHtml(value) + '</strong><small>' +
+      escapeHtml(detail) + '</small></div>';
+  }
+
+  function ipoCaveat(i) {
+    if (i.status === 'OPEN' && i.sessions && i.session < i.sessions) {
+      return 'Day ' + i.session + ' of ' + i.sessions + ': subscription usually jumps on the last day, so these odds will change. Check again before bidding closes.';
+    }
+    if (i.status === 'OPEN') return 'Last day: approve the UPI mandate in your UPI app by 5 pm or the bid is not counted.';
+    if (i.status === 'CLOSED') return 'Odds use the final subscription.';
+    return '';
+  }
+
+  function renderIpoActions(i, mine) {
+    var parts = [];
+    if (mine) {
+      parts.push('<span class="held-chip"><i data-lucide="check-circle-2" aria-hidden="true"></i>' +
+        escapeHtml((IPO_STATUS_LABELS[mine.status] || mine.status) + (mine.lots ? ' · ' + mine.lots + ' lot' + (mine.lots === 1 ? '' : 's') : '')) + '</span>');
+      parts.push('<button class="button-link button-link--small" type="button" data-action="ipo-show-mine">My application</button>');
+    } else if (i.status === 'OPEN') {
+      var broker = config.ipoBrokerName || 'your broker';
+      parts.push(config.ipoApplyUrl
+        ? '<a class="button-primary button-primary--small" href="' + escapeHtml(safeUrl(config.ipoApplyUrl)) + '" target="_blank" rel="noopener noreferrer" data-action="ipo-apply" data-symbol="' +
+          escapeHtml(i.symbol) + '"><i data-lucide="external-link" aria-hidden="true"></i>Apply on ' + escapeHtml(broker) + '</a>'
+        : '');
+      parts.push('<button class="button-link button-link--small" type="button" data-action="ipo-mark" data-symbol="' + escapeHtml(i.symbol) +
+        '"><i data-lucide="check" aria-hidden="true"></i>I applied</button>');
+    } else if (i.status === 'CLOSED') {
+      parts.push('<button class="button-link button-link--small" type="button" data-action="ipo-mark" data-symbol="' + escapeHtml(i.symbol) +
+        '"><i data-lucide="check" aria-hidden="true"></i>I applied</button>');
+    }
+    if (i.prospectusUrl) {
+      parts.push('<a class="button-link button-link--small button-link--quiet" href="' + escapeHtml(safeUrl(i.prospectusUrl)) +
+        '" target="_blank" rel="noopener noreferrer"><i data-lucide="file-text" aria-hidden="true"></i>Prospectus</a>');
+    }
+    return parts.join('');
+  }
+
+  // My applications ---------------------------------------------------------
+
+  function renderMyIpos() {
+    if (!hasAccessKey()) { signalGrid.innerHTML = renderConnectPanel(); return; }
+    var data = state.myIpos;
+    if (!data) {
+      signalGrid.innerHTML = state.myIposError && !state.myIposLoading
+        ? errorPanel(state.myIposError, 'ipo-retry-mine') : loadingPanel('Loading your IPO applications');
+      return;
+    }
+    var apps = data.applications || [];
+    signalGrid.innerHTML = renderMyIpoSummary(data) + (apps.length
+      ? apps.map(renderMyIpoCard).join('')
+      : '<div class="empty-state empty-state--wide">No IPO applications yet. Tap "Apply" or "I applied" on an open IPO.</div>');
+  }
+
+  function renderMyIpoSummary(data) {
+    var s = data.summary || {};
+    return '<section class="panel panel--wide trades-summary"><dl class="summary-stats">' +
+      statBlock('Applications', s.total == null ? '-' : s.total, '') +
+      statBlock('Waiting for result', s.pending == null ? '-' : s.pending, '') +
+      statBlock('Allotted / not', (s.allotted || 0) + ' / ' + (s.notAllotted || 0), '') +
+      statBlock('Your allotment rate', s.yourAllotmentRatePct == null ? '-' : s.yourAllotmentRatePct + '%', '') +
+      '</dl><div class="panel-actions"><button class="button-primary" type="button" data-action="ipo-manual">' +
+      '<i data-lucide="plus" aria-hidden="true"></i>Add application</button></div>' +
+      '<p class="panel-note">Listing profit booked ' + escapeHtml(formatSignedPrice(s.realisedPnl)) + ' · on shares you still hold ' +
+      escapeHtml(formatSignedPrice(s.unrealisedPnl)) + '. You get a phone reminder when an allotment result is due and on listing day.</p></section>';
+  }
+
+  function renderMyIpoCard(a) {
+    var tone = IPO_STATUS_TONES[a.status] || 'wait';
+    var label = (IPO_STATUS_LABELS[a.status] || a.status) + (a.resultDue ? ' · result due' : '');
+    var top, levels;
+    if (a.status === 'ALLOTTED' || a.status === 'SOLD') {
+      top = a.status === 'SOLD' ? formatPrice(a.sellPrice) : formatPrice(a.ltp != null ? a.ltp : a.allotPrice);
+      levels = ipoLevel('Shares', a.sharesAllotted) + ipoLevel('Allotment price', formatPrice(a.allotPrice), true) +
+        ipoLevel(a.status === 'SOLD' ? 'Sold at' : (a.listed ? 'Now' : 'Lists'), a.status === 'SOLD' ? formatPrice(a.sellPrice)
+          : a.listed ? formatPrice(a.ltp) : '~' + shortDate(a.listingDate), true) +
+        ipoLevel('P&L', a.pnl == null ? '-' : formatSignedPrice(a.pnl) + (a.pnlPct == null ? '' : ' (' + formatSignedPct(a.pnlPct) + ')'), true);
+    } else {
+      top = formatPrice(a.amount);
+      levels = ipoLevel('Applied', (a.lots || '?') + ' lot' + (a.lots === 1 ? '' : 's') + ' × ' + (a.lotSize || '?') + ' @ Rs ' + (a.bidPrice || '?')) +
+        ipoLevel(a.closeDate && state.myIpos && a.closeDate < state.myIpos.today ? 'Bidding closed' : 'Bidding closes',
+          a.closeDate ? shortDate(a.closeDate) : '-') +
+        ipoLevel('Allotment', a.allotmentDate ? '~' + shortDate(a.allotmentDate) : '-') +
+        ipoLevel('Listing', a.listingDate ? '~' + shortDate(a.listingDate) : '-');
+    }
+    var note = a.resultDue ? 'The allotment result should be out. Check your broker app or the registrar\'s website, then mark it below.'
+      : a.status === 'NOT_ALLOTTED' ? 'Not allotted. The ' + formatPrice(a.amount) + ' blocked through UPI is released, usually within a working day.'
+      : a.status === 'APPLIED' ? 'Amount blocked in your bank through UPI until allotment.' : '';
+    var id = a.id;
+    var actions = [];
+    if (a.status === 'APPLIED') {
+      actions.push(actionButton('ipo-allotted', id, 'party-popper', 'Got shares'));
+      actions.push(actionButton('ipo-not-allotted', id, 'circle-x', 'Not allotted'));
+      actions.push(actionButton('ipo-edit', id, 'pencil', 'Edit'));
+      actions.push(actionButton('ipo-withdrawn', id, 'undo-2', 'Withdrawn'));
+    } else if (a.status === 'ALLOTTED') {
+      actions.push(actionButton('ipo-track', id, 'bell-ring', 'Track with alerts'));
+      actions.push(actionButton('ipo-sold', id, 'check', 'Sold'));
+      actions.push(actionButton('ipo-reopen', id, 'rotate-ccw', 'Undo'));
+    } else if (a.status === 'NOT_ALLOTTED' || a.status === 'WITHDRAWN') {
+      actions.push(actionButton('ipo-reopen', id, 'rotate-ccw', 'Undo'));
+    }
+    actions.push(actionButton('ipo-delete', id, 'trash-2', 'Delete', 'danger'));
+    return '<article class="signal-card trade-card trade-card--' + tone + (a.resultDue ? ' ipo-card--due' : '') + '">' +
+      '<header class="signal-card__head"><div><span class="signal-label signal-label--' + (tone === 'closed' ? 'wait' : tone) + '">' +
+      escapeHtml(label) + '</span><h2>' + escapeHtml(a.company || a.symbol) + '</h2><p>' +
+      escapeHtml(a.symbol + (a.segment ? ' · ' + a.segment : '')) + '</p></div>' +
+      (a.pnl != null ? '<div class="score"><strong class="' + changeTone(a.pnl) + '">' + escapeHtml(formatSignedPrice(a.pnl)) +
+        '</strong><span>P&amp;L</span></div>' : '') + '</header>' +
+      '<div class="price-row"><strong>' + top + '</strong><span class="trade-status trade-status--' + tone + '">' +
+      escapeHtml(a.status === 'APPLIED' ? 'blocked' : (IPO_STATUS_LABELS[a.status] || '')) + '</span></div>' +
+      '<dl class="trade-levels">' + levels + '</dl>' +
+      (note ? '<p class="ipo-caveat' + (a.resultDue ? ' ipo-caveat--due' : '') + '">' + escapeHtml(note) + '</p>' : '') +
+      (a.notes ? '<p class="reasons">' + escapeHtml(a.notes) + '</p>' : '') +
+      '<div class="card-actions">' + actions.join('') + '</div></article>';
+  }
+
+  function ipoLevel(label, value, html) {
+    return '<div><dt>' + escapeHtml(label) + '</dt><dd>' + (html ? value : escapeHtml(value)) + '</dd></div>';
+  }
+
+  // IPO dialogs ---------------------------------------------------------------
+
+  var ipoDialog = document.getElementById('ipoDialog');
+  var ipoForm = document.getElementById('ipoForm');
+  var ipoFormError = document.getElementById('ipoFormError');
+  var ipoResultDialog = document.getElementById('ipoResultDialog');
+  var ipoResultForm = document.getElementById('ipoResultForm');
+  var ipoResultError = document.getElementById('ipoResultError');
+
+  function requireKeyForIpo() {
+    if (hasAccessKey()) return true;
+    toast('Connect this device first, then record the application.', 'warn');
+    state.filter = 'MINE';
+    renderFilters();
+    renderSignals();
+    return false;
+  }
+
+  /* prefill: an IPO from the board, or an application when editing. */
+  function openIpoDialog(prefill, editingId, hint) {
+    prefill = prefill || {};
+    var f = ipoForm.elements;
+    ipoForm.reset();
+    hideError(ipoFormError);
+    state.ipoEditingId = editingId || null;
+    f.symbol.value = prefill.symbol || '';
+    f.company.value = prefill.company || '';
+    f.bidPrice.value = numberValue(prefill.bidPrice != null ? prefill.bidPrice : prefill.priceHigh);
+    f.lotSize.value = numberValue(prefill.lotSize);
+    f.lots.value = numberValue(prefill.lots || 1);
+    f.closeDate.value = prefill.closeDate || '';
+    f.notes.value = prefill.notes || '';
+    ['symbol', 'company', 'lotSize', 'closeDate'].forEach(function (name) {
+      f[name].readOnly = !!editingId || (!!prefill.symbol && name !== 'company' && !!prefill[name]);
+    });
+    ipoForm.setAttribute('data-segment', prefill.segment || '');
+    ipoForm.setAttribute('data-low', prefill.priceLow == null ? '' : prefill.priceLow);
+    ipoForm.setAttribute('data-high', prefill.priceHigh == null ? '' : prefill.priceHigh);
+    document.getElementById('ipoDialogTitle').textContent = editingId ? 'Edit ' + prefill.symbol
+      : prefill.symbol ? 'Applied for ' + (prefill.company || prefill.symbol) + '?' : 'Add an IPO application';
+    document.getElementById('ipoDialogBand').textContent = hint || (prefill.priceHigh
+      ? 'Price band ' + formatPrice(prefill.priceLow) + ' – ' + formatPrice(prefill.priceHigh) + '. A cut-off bid pays the upper price.'
+      : 'Enter the details from your broker\'s IPO page.');
+    document.getElementById('ipoFormSubmit').textContent = editingId ? 'Save changes' : 'Save application';
+    updateIpoAmount();
+    openModal(ipoDialog);
+    (prefill.symbol ? f.lots : f.symbol).focus();
+  }
+
+  function updateIpoAmount() {
+    var f = ipoForm.elements;
+    var bid = toNumber(f.bidPrice.value), lot = toNumber(f.lotSize.value), lots = toNumber(f.lots.value);
+    var out = document.getElementById('ipoAmount');
+    if (!(bid > 0 && lot > 0 && lots > 0)) { out.textContent = ''; return; }
+    var amount = Math.round(bid * lot * lots * 100) / 100;
+    out.textContent = 'Amount blocked in your bank: ' + formatPrice(amount) + ' (' + (lot * lots) + ' shares).' +
+      (amount > 200000 && ipoForm.getAttribute('data-segment') !== 'SME'
+        ? ' Above Rs 2,00,000 the bid falls in the non-retail (NII) category, not retail.' : '');
+  }
+
+  ['bidPrice', 'lotSize', 'lots'].forEach(function (name) {
+    ipoForm.elements[name].addEventListener('input', updateIpoAmount);
+  });
+
+  ipoForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var f = ipoForm.elements;
+    var payload = {
+      symbol: cleanSymbol(f.symbol.value),
+      company: String(f.company.value || '').trim(),
+      segment: ipoForm.getAttribute('data-segment') || '',
+      priceLow: toNumber(ipoForm.getAttribute('data-low')),
+      priceHigh: toNumber(ipoForm.getAttribute('data-high')),
+      bidPrice: toNumber(f.bidPrice.value),
+      lotSize: toNumber(f.lotSize.value),
+      lots: toNumber(f.lots.value),
+      closeDate: f.closeDate.value,
+      notes: String(f.notes.value || '').trim()
+    };
+    var problem = !/^[A-Z0-9&-]{1,25}$/.test(payload.symbol) ? 'Enter the IPO symbol, for example APPLCONTNR.'
+      : !(payload.bidPrice > 0) ? 'Enter the price you bid (the upper price for a cut-off bid).'
+      : !(payload.lotSize > 0) || Math.round(payload.lotSize) !== payload.lotSize ? 'Enter the lot size (shares per lot).'
+      : !(payload.lots > 0) || Math.round(payload.lots) !== payload.lots ? 'Lots must be a whole number, 1 or more.' : '';
+    if (problem) { showError(ipoFormError, problem); return; }
+    var editingId = state.ipoEditingId;
+    setBusy(ipoForm, true);
+    try {
+      state.myIpos = editingId
+        ? await apiCall('updateMyIpo', { id: editingId, change: 'edit', lots: payload.lots, bidPrice: payload.bidPrice, notes: payload.notes })
+        : await apiCall('addMyIpo', payload);
+      closeModal(ipoDialog);
+      toast(editingId ? 'Application updated.' : 'Saved ' + payload.symbol + '. You will get a reminder when the allotment result is due.');
+      renderSignals();
+    } catch (error) {
+      showError(ipoFormError, error.message);
+    } finally {
+      setBusy(ipoForm, false);
+    }
+  });
+
+  /* mode: 'allotted' (shares + price) or 'sold' (sell price). */
+  function openIpoResultDialog(app, mode) {
+    state.ipoResult = { id: app.id, mode: mode };
+    ipoResultForm.reset();
+    hideError(ipoResultError);
+    var f = ipoResultForm.elements;
+    var allotted = mode === 'allotted';
+    document.getElementById('ipoResultTitle').textContent = allotted ? 'Shares allotted: ' + app.symbol : 'Sold: ' + app.symbol;
+    document.getElementById('ipoSharesField').hidden = !allotted;
+    document.getElementById('ipoPriceLabel').textContent = allotted ? 'Allotment price (Rs)' : 'Sell price (Rs)';
+    f.shares.value = allotted ? numberValue(app.lotSize) : '';
+    f.price.value = numberValue(allotted ? (app.bidPrice || app.priceHigh) : (app.ltp != null ? app.ltp : app.allotPrice));
+    document.getElementById('ipoResultHint').textContent = allotted
+      ? 'Retail winners usually get one lot (' + (app.lotSize || '?') + ' shares). The final issue price is normally the upper price.'
+      : 'P&L uses your allotment price of ' + formatPrice(app.allotPrice) + '.';
+    openModal(ipoResultDialog);
+    (allotted ? f.shares : f.price).focus();
+  }
+
+  ipoResultForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var r = state.ipoResult;
+    if (!r) return;
+    var f = ipoResultForm.elements;
+    var price = toNumber(f.price.value), shares = toNumber(f.shares.value);
+    if (!(price > 0)) { showError(ipoResultError, 'Enter a price.'); return; }
+    if (r.mode === 'allotted' && (!(shares > 0) || Math.round(shares) !== shares)) {
+      showError(ipoResultError, 'Enter how many shares were allotted.');
+      return;
+    }
+    setBusy(ipoResultForm, true);
+    try {
+      state.myIpos = await apiCall('updateMyIpo', r.mode === 'allotted'
+        ? { id: r.id, change: 'allotted', sharesAllotted: shares, allotPrice: price }
+        : { id: r.id, change: 'sold', sellPrice: price });
+      closeModal(ipoResultDialog);
+      toast(r.mode === 'allotted' ? 'Congratulations! Allotment saved.' : 'Sale saved.');
+      renderSignals();
+    } catch (error) {
+      showError(ipoResultError, error.message);
+    } finally {
+      setBusy(ipoResultForm, false);
+    }
+  });
+
+  async function ipoChange(id, change, message) {
+    try {
+      state.myIpos = await apiCall('updateMyIpo', { id: id, change: change });
+      toast(message);
+      renderSignals();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  async function handleIpoAction(action, target) {
+    var symbol = target.getAttribute('data-symbol');
+    var id = target.getAttribute('data-id');
+    var app = id ? findMyIpo(id) : null;
+    switch (action) {
+      case 'ipo-refresh': loadIpoBoard(true); break;
+      case 'ipo-retry': loadIpoBoard(true); break;
+      case 'ipo-retry-mine': loadMyIpos(); break;
+      case 'ipo-show-mine':
+        state.filter = 'MINE';
+        renderFilters();
+        renderSignals();
+        break;
+      case 'ipo-apply':   // the link itself opens the broker; ask to record it here
+      case 'ipo-mark': {
+        if (!requireKeyForIpo()) return;
+        var issue = ipoFromBoard(symbol);
+        if (!issue) return;
+        openIpoDialog(issue, null, action === 'ipo-apply'
+          ? 'Finish the application in ' + (config.ipoBrokerName || 'your broker') + ' and approve the UPI mandate, then save it here so the app can follow it.'
+          : '');
+        break;
+      }
+      case 'ipo-manual':
+        if (requireKeyForIpo()) openIpoDialog({}, null);
+        break;
+      case 'ipo-edit': if (app) openIpoDialog(app, app.id); break;
+      case 'ipo-allotted': if (app) openIpoResultDialog(app, 'allotted'); break;
+      case 'ipo-sold': if (app) openIpoResultDialog(app, 'sold'); break;
+      case 'ipo-not-allotted': if (app) ipoChange(app.id, 'notAllotted', 'Marked not allotted. Better luck next time.'); break;
+      case 'ipo-reopen': if (app) ipoChange(app.id, 'reopen', 'Back to applied.'); break;
+      case 'ipo-withdrawn':
+        if (app && await confirmAction('Mark ' + app.symbol + ' as withdrawn?', 'Use this if you cancelled the bid or the UPI mandate was never approved.', 'Withdrawn')) {
+          ipoChange(app.id, 'withdrawn', 'Marked withdrawn.');
+        }
+        break;
+      case 'ipo-delete':
+        if (app && await confirmAction('Delete ' + app.symbol + ' application?', 'This removes it from the MyIPOs sheet.', 'Delete')) {
+          try {
+            state.myIpos = await apiCall('deleteMyIpo', { id: app.id });
+            toast('Application deleted.');
+            renderSignals();
+          } catch (error) { toast(error.message, 'error'); }
+        }
+        break;
+      case 'ipo-track':
+        if (app) {
+          openTradeDialog({ symbol: app.symbol, name: app.company, type: 'SWING', side: 'BUY', entry: app.allotPrice,
+            qty: app.sharesAllotted }, false, 'Set a target (and a stop loss) for your IPO shares to get phone alerts.');
+        }
+        break;
+    }
+  }
+
+  function formatTimes(x) {
+    var n = Number(x);
+    return isFinite(n) ? (n < 10 ? n.toFixed(2) : n.toFixed(1)) + '×' : '-';
+  }
+
+  /* 774 -> "774", 12.5 -> "12.50" (Indian digit grouping). */
+  function wholeOrPaise(value) {
+    var n = Number(value);
+    return n.toLocaleString('en-IN', Math.round(n) === n ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  /* Estimates: "+Rs 1,150" (whole rupees). */
+  function formatSignedRupees(value) {
+    var n = Math.round(Number(value));
+    if (!isFinite(n)) return '-';
+    return (n > 0 ? '+' : n < 0 ? '-' : '') + 'Rs ' + Math.abs(n).toLocaleString('en-IN');
+  }
+
+  /* '2026-12-21' -> '21 Dec' (or '21 Dec 2026' with year). */
+  function shortDate(iso, withYear) {
+    var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '-';
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return Number(m[3]) + ' ' + months[Number(m[2]) - 1] + (withYear ? ' ' + m[1] : '');
+  }
+
+  function isIndianWeekdayDaytime() {
+    var parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'short', hour: 'numeric', hour12: false })
+      .formatToParts(new Date());
+    var day = (parts.filter(function (p) { return p.type === 'weekday'; })[0] || {}).value;
+    var hour = Number((parts.filter(function (p) { return p.type === 'hour'; })[0] || {}).value);
+    return day !== 'Sat' && day !== 'Sun' && hour >= 10 && hour < 19;
+  }
+
+  // ---------------------------------------------------------------------
   // Grid events (cards and panels are re-rendered, so events are delegated)
   // ---------------------------------------------------------------------
 
   signalGrid.addEventListener('click', function (event) {
     var target = event.target.closest ? event.target.closest('[data-action]') : null;
     if (!target || target.tagName === 'INPUT') return;
+    var action = target.getAttribute('data-action');
+    if (action.indexOf('ipo-') === 0) {
+      handleIpoAction(action, target); // links (Apply) still open normally
+      return;
+    }
     var id = target.getAttribute('data-id');
     var symbol = target.getAttribute('data-symbol');
     switch (target.getAttribute('data-action')) {
@@ -1461,7 +2056,7 @@
     if (closer) closeModal(closer.closest('dialog'));
   });
 
-  [tradeDialog, closeTradeDialog, confirmDialog].forEach(function (dialog) {
+  [tradeDialog, closeTradeDialog, confirmDialog, ipoDialog, ipoResultDialog].forEach(function (dialog) {
     dialog.addEventListener('click', function (event) {
       if (event.target === dialog) closeModal(dialog); // a tap on the backdrop
     });
@@ -1799,5 +2394,7 @@
   else renderFilters();
   load(false);
   if (hasAccessKey() && initialMode !== 'TRADES') loadTrades({ silent: true });
+  // The IPO tab badge shows how many IPOs are open; load it after the scan starts.
+  if (initialMode !== 'IPO') window.setTimeout(function () { loadIpoBoard(false); }, 4000);
   registerServiceWorker();
 }());

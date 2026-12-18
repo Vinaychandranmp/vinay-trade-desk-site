@@ -1,0 +1,47 @@
+# IPO data relay: NSE blocks Google's servers, so Apps Script cannot read
+# NSE's IPO data directly. This job copies it every 15 minutes on weekdays to
+# the `ipo-data` branch (one file, one commit, force-pushed so the branch stays
+# tiny). Apps Script reads it from raw.githubusercontent.com.
+# Run it by hand: GitHub > Actions > IPO data relay > Run workflow.
+name: IPO data relay
+
+on:
+  schedule:
+    - cron: '*/15 3-13 * * 1-5'   # every 15 min, 08:30-19:15 IST, Mon-Fri
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - tools/fetch-ipo-board.js
+      - .github/workflows/ipo-data.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ipo-data
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Fetch NSE IPO data
+        run: node tools/fetch-ipo-board.js "$RUNNER_TEMP/ipo-board.json"
+      - name: Publish to the ipo-data branch
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir "$RUNNER_TEMP/relay" && cd "$RUNNER_TEMP/relay"
+          git init -q -b ipo-data
+          cp "$RUNNER_TEMP/ipo-board.json" .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ipo-board.json
+          git commit -q -m "IPO data $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ipo-data

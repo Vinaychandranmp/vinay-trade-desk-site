@@ -66,6 +66,7 @@ function setupTradingAssistant() {
   createSheet_(ss, CONFIG.SHEETS.LOG, ['Timestamp', 'Level', 'Message'], []);
 
   createSheet_(ss, CONFIG.SHEETS.MY_TRADES, MT_HEADER_, []);
+  createSheet_(ss, CONFIG.SHEETS.MY_IPOS, MI_HEADER_, []);
   getOrCreateAppAccessKey_();
 
   // Delete the default "Sheet1" if it is still empty.

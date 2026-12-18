@@ -273,7 +273,8 @@ function sendPushAlert_(message) {
 
 function fcmMessage_(device, message) {
   const base = appBaseLink_(device.link);
-  const link = base ? base + '#trades' : '';
+  // Tapping the notification opens the screen it is about.
+  const link = base ? base + (/^IPO/.test(String(message.kind || '')) ? '#my-ipos' : '#trades') : '';
   const webNotification = {
     title: message.title,
     body: message.body,

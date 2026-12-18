@@ -22,6 +22,7 @@ paper-trading book, the alerts, the Apps Script dashboard and the phone app.
 [Secrets and IDs](#secrets-and-ids) ·
 [Setup from scratch](#setup--about-10-minutes) ·
 [Phone app](#phone-app-manage-stocks-mark-trades-get-target-alerts) ·
+[IPOs](#ipos-open-issues-odds-and-your-applications) ·
 [Settings reference](#settings-reference) ·
 [Troubleshooting](#troubleshooting)
 
@@ -84,6 +85,8 @@ apps-script/            Backend: Google Apps Script code (uploaded with clasp)
   AppApi.gs               Private API for the app: stocks, trades, access key
   MyTrades.gs             Your real trades + target / stop-loss monitor
   Notify.gs               Alert delivery: Firebase push, Telegram, email
+  Ipo.gs                  IPO board, allotment / listing odds, your applications, reminders
+  IpoModel.gs             GENERATED listing-gain history (tools/build-ipo-model.js)
   Setup.gs                Sheet setup, default settings + stocks, menu, triggers
   Kite.gs                 Kite Connect login helpers
   Index.html              The older dashboard served by Apps Script itself
@@ -97,6 +100,12 @@ website/                Frontend: the installable phone app (static files)
   icons/                  App icons
 tests/
   apps-script.test.js     Backend tests (run with Node, no install needed)
+tools/
+  fetch-ipo-board.js      IPO data relay: copies NSE's IPO data to one JSON file
+  build-ipo-model.js      Rebuilds IpoModel.gs from past IPOs (NSE + Yahoo)
+  ipo-history.csv         The per-IPO data behind IpoModel.gs
+.github/workflows/
+  ipo-data.yml            Runs the IPO relay every 15 min on weekdays (GitHub Actions)
 functions/              Optional Cloudflare Pages bridge (not used on Firebase)
 firebase.json           Firebase Hosting config (publishes website/)
 .firebaserc             Firebase project: vinay-trade-desk
@@ -177,6 +186,13 @@ own edits.
 | Trade validation (target above entry, …) | `MyTrades.gs` + `website/app.js` | `validateTradeFields_` / `tradeProblem` |
 | Alert channels (push, Telegram, email) | `apps-script/Notify.gs` | `notifyPhone_`, `fcmMessage_` |
 | Actions the app may call | `apps-script/AppApi.gs` | `runAppAction_` |
+| IPO allotment / listing-profit odds | `apps-script/Ipo.gs` | `allotmentOdds_`, `listingOdds_` |
+| IPO history behind the profit odds | `tools/build-ipo-model.js` (then upload) | `BANDS`, `SINCE` |
+| IPO applications (applied → allotted / not → sold) | `apps-script/Ipo.gs` | `api_addMyIpo_`, `api_updateMyIpo_` |
+| IPO reminders (allotment due, listing day) | `apps-script/Ipo.gs` | `checkIpoReminders_` |
+| Where IPO data comes from | `tools/fetch-ipo-board.js`, `.github/workflows/ipo-data.yml`, `CONFIG.IPO_DATA_URL` | — |
+| IPO screens | `website/app.js` | `renderIpoCard`, `renderMyIpoCard`, `handleIpoAction` |
+| IPO "Apply" button target | `website/site-config.js` | `ipoApplyUrl`, `ipoBrokerName` |
 | How often things run | `apps-script/Setup.gs` | `installTriggers` (+ `TRADE_CHECK_MINUTES`) |
 | Settings rows and their defaults | `apps-script/Setup.gs` | `DEFAULT_SETTINGS_` |
 | Sheet menu | `apps-script/Setup.gs` | `onOpen` |
@@ -207,7 +223,8 @@ Run from the repository root.
 | `apps-script/` | `npx @google/clasp@2.4.2 push --force` | Uploads code to the Apps Script editor (menu functions and triggers use it right away) |
 | | `npx @google/clasp@2.4.2 deploy --deploymentId AKfycbwG9TAEJQylzyJY6Osw_lUBWrkXX053zWoQF4CelS3OMfr9V3jCF4VRji8POxkl37TB --description "what changed"` | Publishes a new version on the **same** web-app link; the app and website use it |
 | `website/` | `npx firebase-tools@13 deploy --only hosting` | Publishes https://vinay-trade-desk.web.app |
-| Anything | `git add -A`, `git commit -m "…"`, `git push` | Saves it to GitHub |
+| IPO history (every few months) | `node tools/build-ipo-model.js`, then the two clasp commands | Refreshes the listing-profit odds |
+| Anything | `git add -A`, `git commit -m "…"`, `git push` | Saves it to GitHub (and updates the IPO relay if its files changed) |
 
 The `/exec` link keeps serving the previous version until the `deploy`
 command runs, so always run both clasp commands. To preview the website
@@ -324,7 +341,7 @@ In the Apps Script editor, select `setupTradingAssistant` from the function
 dropdown and click **Run**. Authorise when prompted (it is your own script;
 the "unverified app" warning is expected — click *Advanced → Go to project*).
 
-This creates and formats six tabs and seeds 61 NSE stocks, 53 of them enabled:
+This creates and formats eight tabs and seeds 61 NSE stocks, 53 of them enabled:
 
 - **Stocks** — your universe. Set `Enabled` to `FALSE` to skip one.
 - **Signals** — every signal ever generated, appended.
@@ -332,6 +349,8 @@ This creates and formats six tabs and seeds 61 NSE stocks, 53 of them enabled:
 - **Backtest** — the latest backtest report.
 - **Settings** — runtime configuration, no code edits needed.
 - **Log** — diagnostics.
+- **MyTrades** — trades you marked in the app (target / stop-loss alerts).
+- **MyIPOs** — your IPO applications and their results.
 
 ### 5. Verify the data connection
 
@@ -425,9 +444,75 @@ notifications → Allow → Send test alert**.
 
 ---
 
+## IPOs: open issues, odds and your applications
+
+The app's **IPOs** tab has three views:
+
+- **Open now** – every IPO open for bidding on NSE (plus ones that just
+  closed and have not listed): price band, lot size, cost of one lot,
+  subscription by category (total, retail, QIB, NII), the prospectus, and two
+  odds (below). **Apply on Upstox** opens your broker's IPO page and then asks
+  you to record the application; **I applied** records one you placed
+  elsewhere.
+- **Upcoming** – IPOs announced for the coming days.
+- **My applications** – everything you applied for, stored in the **MyIPOs**
+  sheet: **Got shares** (allotted), **Not allotted**, **Withdrawn**, **Sold**
+  (with your sell price, for the listing P&L), **Undo** for a wrong mark, and
+  **Track with alerts** to move allotted shares into My trades with a target.
+  The summary shows your own allotment rate and listing profit.
+
+The app cannot place the bid itself: an IPO application needs your UPI
+mandate, which only you can approve in your UPI app.
+
+**Odds shown on each IPO**
+
+- *Allotment chance (1 lot)* ≈ 1 ÷ retail subscription. When retail is
+  oversubscribed, SEBI rules give one minimum lot to each winning applicant
+  by lottery. Retail 20× ⇒ about 1 in 20 (5%).
+- *Chance of listing profit* – of past mainboard IPOs with the same **final**
+  subscription, the share that opened above the issue price, with the typical
+  opening gain in rupees for one lot. From `IpoModel.gs`, built from 361
+  mainboard IPOs listed on NSE since January 2023:
+
+  | Final subscription | IPOs | Opened above issue price | Typical opening gain |
+  |---|---|---|---|
+  | under 1× | 12 | 42% | 0% |
+  | 1–3× | 70 | 37% | 0% |
+  | 3–10× | 44 | 64% | +4.7% |
+  | 10–30× | 52 | 64% | +7.0% |
+  | 30–100× | 119 | 87% | +17.6% |
+  | 100× and more | 64 | 97% | +35.0% |
+
+  Subscription usually jumps on the last day, so the odds firm up only near
+  the close. SME IPOs have no model (NSE publishes no category data or lot
+  size for them, and they are riskier). Past results are not a guarantee, and
+  nobody can predict the exact listing price.
+
+**Reminders.** The My trades monitor sends one phone alert when an allotment
+result is due (one working day after bidding closes) and one on listing day
+(three working days after), through the same push / Telegram / email
+channels. Dates skip weekends but not exchange holidays, so they are marked
+"~".
+
+**Where the data comes from.** NSE stalls requests from Google's servers, and
+its CORS rules block browsers, so neither Apps Script nor the phone can read
+NSE directly. A GitHub Actions job (`.github/workflows/ipo-data.yml`) runs
+`tools/fetch-ipo-board.js` every 15 minutes on weekdays (08:30–19:15 IST) and
+publishes the result on the `ipo-data` branch; Apps Script reads it from
+`CONFIG.IPO_DATA_URL`. To run it at once: GitHub → **Actions → IPO data relay →
+Run workflow**. GitHub pauses scheduled jobs in a repository with no commits
+for 60 days; push any commit (or run it by hand) to restart it. If the relay
+is down, the IPO list shows an error but **My applications** keeps working.
+
+**Refresh the odds** every few months: `node tools/build-ipo-model.js`
+rewrites `apps-script/IpoModel.gs` and `tools/ipo-history.csv`; then upload
+and publish (see [Deploying changes](#deploying-changes)).
+
+---
+
 ## What the dashboard gives you
 
-The branded website / phone app has five tabs:
+The branded website / phone app has six tabs:
 
 - **Intraday** - current 5-minute technical setups with feed/freshness checks.
 - **Swing** - delivery-style long setups from daily candles, daily trend,
@@ -435,6 +520,7 @@ The branded website / phone app has five tabs:
 - **Results & news** - Screener.in financial status, Google News RSS headlines
   with Moneycontrol/ET context, Gemini sentiment when configured, and NSE
   public corporate-announcement checks.
+- **IPOs** - see [IPOs](#ipos-open-issues-odds-and-your-applications).
 - **My trades** and **Stocks** - see [Phone app](#phone-app-manage-stocks-mark-trades-get-target-alerts).
 
 For each stock:

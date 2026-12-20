@@ -28,6 +28,7 @@
       "public": "website",
       "ignore": ["**"],
       "redirects": [
+        { "source": "/", "destination": "https://nextrade-in.web.app/", "type": 301 },
         { "source": "/:path*", "destination": "https://nextrade-in.web.app/:path*", "type": 301 }
       ]
     }

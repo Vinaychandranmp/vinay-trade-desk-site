@@ -69,7 +69,9 @@ function tradeFromDoc_(doc) {
     initialStop: asNumber_(d.initialStop),
     atr: asNumber_(d.atr),
     bestPrice: asNumber_(d.bestPrice),
-    trailStage: asNumber_(d.trailStage) || 0
+    trailStage: asNumber_(d.trailStage) || 0,
+    // Swing rule exit (SignalLog.gs checkSwingExits_): set once the price fell under the rule's 3-month low.
+    exitSignalAt: asDate_(d.exitSignalAt)
   };
 }
 
@@ -148,6 +150,7 @@ function myTradeForClient_(t) {
     checkedAt: istLabel_(t.checkedAt),
     targetHitAt: istLabel_(t.targetHitAt),
     stopHitAt: istLabel_(t.stopHitAt),
+    exitSignalAt: istLabel_(t.exitSignalAt),
     closedAt: istLabel_(t.closedAt),
     closedDate: istDate_(t.closedAt),
     closedMs: t.closedAt ? asDate_(t.closedAt).getTime() : null,
@@ -365,7 +368,8 @@ function validateTradeFields_(body, existing) {
   if (qty == null || Math.round(qty) !== qty) {
     return { ok: false, error: 'Quantity must be a whole number of shares.' };
   }
-  if (target == null) return { ok: false, error: 'Enter a target price for the alert.' };
+  // Swing trades may have no target: the swing rule exits on a close below the 3-month low.
+  if (target == null && type !== 'SWING') return { ok: false, error: 'Enter a target price for the alert.' };
   if (rawStop !== '' && rawStop != null && stopLoss == null) {
     return { ok: false, error: 'Stop loss must be a positive price, or leave it blank.' };
   }
@@ -373,18 +377,18 @@ function validateTradeFields_(body, existing) {
   // right side of the current price (or it would trigger at once) and the target.
   const ltp = existing && existing.ltp != null && existing.side === side ? existing.ltp : null;
   if (side === 'BUY') {
-    if (target <= entry) return { ok: false, error: 'For a buy, the target must be above the entry price.' };
+    if (target != null && target <= entry) return { ok: false, error: 'For a buy, the target must be above the entry price.' };
     if (stopLoss != null && stopLoss >= entry) {
       if (ltp == null) return { ok: false, error: 'For a buy, the stop loss must be below the entry price.' };
-      if (stopLoss >= ltp || stopLoss >= target) {
+      if (stopLoss >= ltp || (target != null && stopLoss >= target)) {
         return { ok: false, error: 'A trailed stop must stay below the current price (' + rupees_(ltp) + ') and the target.' };
       }
     }
   } else {
-    if (target >= entry) return { ok: false, error: 'For a short sell, the target must be below the entry price.' };
+    if (target != null && target >= entry) return { ok: false, error: 'For a short sell, the target must be below the entry price.' };
     if (stopLoss != null && stopLoss <= entry) {
       if (ltp == null) return { ok: false, error: 'For a short sell, the stop loss must be above the entry price.' };
-      if (stopLoss <= ltp || stopLoss <= target) {
+      if (stopLoss <= ltp || (target != null && stopLoss <= target)) {
         return { ok: false, error: 'A trailed stop must stay above the current price (' + rupees_(ltp) + ') and the target.' };
       }
     }
@@ -436,6 +440,8 @@ function myTradesScheduled() {
   // IPO allotment / listing-day reminders: once a day, never blocks trade alerts.
   try { checkIpoReminders_(); } catch (e) { logLine('WARN', 'IPO reminders failed: ' + e); }
   checkAllTrades_();
+  // The app's live track record (SignalLog.gs): scores finished calls, at most twice a day.
+  try { updateSignalLog_(); } catch (e) { logLine('WARN', 'Signal record update failed: ' + e); }
 }
 
 /** Every user's open trades; the admin's on their own feed, everyone else's on the public feed. */
@@ -453,11 +459,19 @@ function checkAllTrades_() {
     if (!(t.uid in profiles)) profiles[t.uid] = loadProfile_(t.uid);
   });
   const isAdminTrade = function (t) { return !!(profiles[t.uid] && profiles[t.uid].isAdmin); };
+  const exitsDue = swingExitsDue_();
   [[open.filter(isAdminTrade), { isAdmin: true }],
    [open.filter(function (t) { return !isAdminTrade(t); }), { isAdmin: false }]].forEach(function (group) {
     if (!group[0].length) return;
     try {
-      const r = withFeed_(group[1], function () { return checkTrades_(group[0], { profiles: profiles }); });
+      const r = withFeed_(group[1], function () {
+        // Swing exits first: checkTrades_ then reads each trade's fresh update time.
+        if (exitsDue) {
+          try { result.exitAlerts = (result.exitAlerts || 0) + checkSwingExits_(group[0], profiles); }
+          catch (e) { logLine('WARN', 'Swing exit check failed: ' + e); }
+        }
+        return checkTrades_(group[0], { profiles: profiles });
+      });
       result.priced += r.priced || 0;
       result.alerts += r.alerts || 0;
       result.undelivered += r.undelivered || 0;
@@ -466,6 +480,16 @@ function checkAllTrades_() {
     }
   });
   return result;
+}
+
+/** Once a day, on the first trade check after 15:20 (the close decides the swing rule). */
+function swingExitsDue_() {
+  if (nowMinutesIST() < SIGNAL_EVAL_AFTER_MIN_) return false;
+  const props = PropertiesService.getScriptProperties();
+  const today = istYmd_(new Date());
+  if (props.getProperty('SWING_EXIT_DAY') === today) return false;
+  props.setProperty('SWING_EXIT_DAY', today);
+  return true;
 }
 
 function loadProfile_(uid) {

@@ -33,7 +33,10 @@
     myIposError: '',
     ipoEditingId: null,
     ipoResult: null,
-    check: null
+    check: null,
+    record: null,          // live track record (signalRecord API)
+    recordAt: 0,
+    recordLoading: false
   };
 
   // Trade check engine (trade-check.js, ported from india-trading-skills).
@@ -122,7 +125,8 @@
       countText(counts.scored, counts.requested, counts.enabled);
     document.getElementById('buyCount').textContent = summary.buys == null ? '-' : summary.buys;
     document.getElementById('sellCount').textContent = summary.sells == null ? '-' : summary.sells;
-    document.getElementById('swingBuyCount').textContent = summary.swingBuys == null ? '-' : summary.swingBuys;
+    document.getElementById('swingBuyCount').textContent = summary.swingBuys == null ? '-'
+      : summary.swingBuys + ' / ' + (summary.swingSells || 0);
     document.getElementById('intelCount').textContent = coverage.requested ? (coverage.news + '/' + coverage.requested) : '-';
     // Private tabs have their own data; re-rendering them on every market
     // refresh would wipe anything half-typed in the Stocks form.
@@ -169,8 +173,10 @@
   function filtersForMode(mode) {
     if (mode === 'SWING') {
       return [
-        { value: 'ACTIONABLE', label: 'Actionable' },
-        { value: 'SWING_BUY', label: 'Swing buy' },
+        { value: 'ACTIONABLE', label: 'Buy & sell' },
+        { value: 'SWING_BUY', label: 'Buy' },
+        { value: 'SWING_SELL', label: 'Sell' },
+        { value: 'HOLD', label: 'Holding' },
         { value: 'WATCH', label: 'Watch' },
         { value: 'ALL', label: 'All' }
       ];
@@ -230,19 +236,117 @@
       return item.signal && (item.signal.indexOf('BUY') !== -1 || item.signal.indexOf('SELL') !== -1);
     });
     signals.sort(function (a, b) { return Number(b.score || 0) - Number(a.score || 0); });
-    signalGrid.innerHTML = signals.length ? signals.map(renderSignalCard).join('') : emptyState('No intraday signals match this filter.');
+    signalGrid.innerHTML = renderTrackRecord('INTRADAY') +
+      (signals.length ? signals.map(renderSignalCard).join('') : emptyState('No intraday signals match this filter.'));
   }
 
   function renderSwingSignals() {
     var all = Array.isArray(state.data && state.data.swingResults) ? state.data.swingResults.slice() : [];
     var signals = all.filter(function (item) {
-      if (state.filter === 'SWING_BUY') return item.signal === 'SWING BUY';
-      if (state.filter === 'WATCH') return item.signal === 'WATCH';
+      var s = item.signal;
+      if (state.filter === 'SWING_BUY') return s === 'SWING BUY';
+      if (state.filter === 'SWING_SELL') return s === 'SWING SELL';
+      if (state.filter === 'HOLD') return s === 'HOLD';
+      if (state.filter === 'WATCH') return s === 'WATCH';
       if (state.filter === 'ALL') return true;
-      return item.signal === 'SWING BUY' || item.signal === 'WATCH';
+      return s === 'SWING BUY' || s === 'SWING SELL';
     });
-    signals.sort(function (a, b) { return Number(b.score || 0) - Number(a.score || 0); });
-    signalGrid.innerHTML = signals.length ? signals.map(renderSwingCard).join('') : emptyState('No swing setups match this filter.');
+    signals.sort(function (a, b) {
+      return (swingRank(a.signal) - swingRank(b.signal)) || Number(b.score || 0) - Number(a.score || 0);
+    });
+    var held = all.filter(function (item) { return item.signal === 'HOLD'; }).length;
+    var watching = all.filter(function (item) { return item.signal === 'WATCH'; }).length;
+    var none = state.filter === 'ACTIONABLE' && all.length
+      ? 'No new swing buys or sells on the last daily close.' +
+        (held ? ' The rule is holding ' + held + ' stock' + (held === 1 ? '' : 's') + ' (Holding)' : '') +
+        (watching ? (held ? ', ' : ' ') + watching + ' near a buy (Watch)' : '') + (held || watching ? '.' : '')
+      : 'No swing calls match this filter.';
+    signalGrid.innerHTML = renderTrackRecord('SWING') +
+      (signals.length ? signals.map(renderSwingCard).join('') : emptyState(none));
+  }
+
+  var SWING_RANK = { 'SWING BUY': 0, 'SWING SELL': 1, 'HOLD': 2, 'WATCH': 3, 'AVOID': 4 };
+  function swingRank(signal) { return SWING_RANK[signal] == null ? 9 : SWING_RANK[signal]; }
+
+  // Live track record (SignalLog.gs) -----------------------------------------
+  // Every BUY/SELL call is logged once and scored after the fact; R is stored
+  // before charges and the charges of this user's broker are taken off here.
+  var BACKTEST_NOTE = {
+    INTRADAY: 'Backtest, 60 sessions Sep-Dec 2026 on 60 stocks: 33% of these calls won, -0.40R a call after charges; random entries did as well.',
+    SWING: 'Backtest of this rule on 60 stocks: 2017-2024 won 28%, +1.35R a trade after charges; 2025-2026 won 27%, -0.13R. ' +
+      'About 7 trades in 10 lose; a few long trends carry it, so size small (0.5% risk a trade).'
+  };
+
+  function loadSignalRecord(force) {
+    if (!isSignedIn() || state.recordLoading) return;
+    if (!force && state.record && Date.now() - state.recordAt < 15 * 60000) return;
+    state.recordLoading = true;
+    apiCall('signalRecord').then(function (r) {
+      state.record = r;
+      state.recordAt = Date.now();
+    }).catch(function () { /* the panel still shows the backtest */ }).then(function () {
+      state.recordLoading = false;
+      if (state.mode === 'INTRADAY' || state.mode === 'SWING') renderSignals();
+    });
+  }
+
+  function callNetR(c, segment, broker) {
+    if (!(c.f > 0) || !(c.x > 0) || !(c.ru > 0)) return null;
+    var qty = Math.max(1, Math.floor(100000 / c.f));
+    var short = c.sd === 'SHORT';
+    var gross = (short ? c.f - c.x : c.x - c.f) * qty;
+    var charges = TC.tradeCharges(short ? 'SELL' : 'BUY', segment, c.f, c.x, qty, broker).totalCharges;
+    return (gross - charges) / (c.ru * qty);
+  }
+
+  function formatR(x) { return x == null || !isFinite(x) ? '-' : (x >= 0 ? '+' : '') + x.toFixed(2) + 'R'; }
+  function average(list) { return list.length ? list.reduce(function (a, b) { return a + b; }, 0) / list.length : null; }
+  function ymdShort(ymd) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+    return m ? Number(m[3]) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1] : '';
+  }
+
+  function renderTrackRecord(kind) {
+    var rec = state.record;
+    var plan = userPlan();
+    var broker = (TC.BROKERS[plan.broker] || {}).name || plan.broker;
+    var calls = rec && Array.isArray(rec.recent) ? rec.recent.filter(function (c) { return c.k === (kind === 'SWING' ? 'S' : 'I'); }) : [];
+    var segment = kind === 'SWING' ? 'delivery' : 'intraday';
+    var since = rec && rec.since ? ' since ' + ymdShort(rec.since) : '';
+    var lines = [];
+    var scored = calls.filter(function (c) { return c.st === 'CLOSED' && c.r != null && callNetR(c, segment, plan.broker) != null; });
+    if (kind === 'SWING') scored = scored.filter(function (c) { return c.l === 'SWING BUY'; });
+    if (scored.length) {
+      var nets = scored.map(function (c) { return callNetR(c, segment, plan.broker); });
+      var won = nets.filter(function (x) { return x > 0; }).length;
+      lines.push('<strong>Live record' + escapeHtml(since) + ':</strong> ' + scored.length + ' ' + (kind === 'SWING' ? 'buy' : 'intraday') +
+        ' call' + (scored.length === 1 ? '' : 's') + ' scored, ' + Math.round(won / scored.length * 100) + '% won, average ' +
+        escapeHtml(formatR(average(scored.map(function (c) { return c.r; })))) + ' before charges and ' +
+        escapeHtml(formatR(average(nets))) + ' after ' + escapeHtml(broker) + ' charges (Rs 1 lakh a call).');
+    } else {
+      lines.push('<strong>Live record:</strong> ' + (kind === 'SWING'
+        ? 'every SWING BUY and SELL shown here is logged and scored from the daily closes. A buy closes only when the rule sells, often months later.'
+        : 'every intraday BUY and SELL shown here is logged and scored after the close: filled at the next 5-minute open, then its own stop and target, out by 15:15.'));
+    }
+    if (kind === 'SWING') {
+      var sells = calls.filter(function (c) { return c.l === 'SWING SELL' && c.st === 'CLOSED' && c.mv != null; });
+      if (sells.length) {
+        var lower = sells.filter(function (c) { return c.mv < 0; }).length;
+        lines.push(sells.length + ' sell call' + (sells.length === 1 ? '' : 's') + ' scored: the price was lower 10 sessions later in ' +
+          Math.round(lower / sells.length * 100) + '%, average move ' + escapeHtml(formatSignedPct(average(sells.map(function (c) { return c.mv; })))) + '.');
+      }
+      var unconfirmed = calls.filter(function (c) { return c.st === 'UNCONFIRMED'; }).length;
+      if (unconfirmed) lines.push(unconfirmed + ' call' + (unconfirmed === 1 ? '' : 's') + ' did not hold at the close and do not count.');
+    }
+    lines.push('<span class="track-record__bt">' + escapeHtml(BACKTEST_NOTE[kind]) + '</span>');
+    var latest = calls.filter(function (c) { return c.st === 'CLOSED'; }).slice(0, 12);
+    var list = latest.length ? '<details><summary>Latest scored calls</summary><ul>' + latest.map(function (c) {
+      var result = c.mv != null ? formatSignedPct(c.mv) + ' in 10 sessions' : formatR(callNetR(c, segment, plan.broker)) + ' after charges';
+      return '<li><span>' + escapeHtml(ymdShort(c.d)) + '</span><strong>' + escapeHtml(c.s) + '</strong><span>' + escapeHtml(c.l) +
+        '</span><span class="' + (c.mv != null ? changeTone(-c.mv) : changeTone(c.r)) + '">' + escapeHtml(result) + '</span><span>' +
+        escapeHtml(String(c.w || '').replace(/_/g, ' ').toLowerCase()) + '</span></li>';
+    }).join('') + '</ul></details>' : '';
+    return '<section class="track-record" aria-label="Track record">' + lines.map(function (l) { return '<p>' + l + '</p>'; }).join('') + list + '</section>';
   }
 
   function renderIntelligence() {
@@ -308,40 +412,54 @@
       renderMarkTradeAction(signal, 'INTRADAY') + '</article>';
   }
 
+  /* The 20-day breakout rule (Scanner.gs): BUY on a close above the 20-day high, SELL on a
+     close below the 3-month low, a 2 x ATR stop, no target. */
+  var SWING_EXIT_NAME = '3-month low';   // CONFIG.SWING_RULE.EXIT_NAME; cards use signal.exitName when present
+  function exitLabel(signal) {
+    var name = (signal && signal.exitName) || SWING_EXIT_NAME;
+    return name.charAt(0).toUpperCase() + name.slice(1);
+  }
+
   function renderSwingCard(signal) {
-    var signalText = signal.signal || 'WATCH';
-    var plan = signalPlan(signal, 'SWING');
-    var tone = signalText === 'SWING BUY' ? 'buy' : signalText === 'WATCH' ? 'watch' : 'wait';
-    var reasons = (signal.reasons || []).slice(0, 5).map(escapeHtml).join(' <span aria-hidden="true">&middot;</span> ');
+    var text = signal.signal || 'AVOID';
+    var buy = text === 'SWING BUY';
+    var plan = buy ? signalPlan(signal, 'SWING') : null;
+    var tone = buy ? 'buy' : text === 'SWING SELL' ? 'sell' : text === 'HOLD' ? 'hold' : text === 'WATCH' ? 'watch' : 'wait';
+    var ind = signal.indicators || {};
+    var since = signal.since || {};
+    var levels = buy ? [['Entry zone', rangePrice(signal.entryLow, signal.entryHigh, signal.entry)], ['Stop loss', formatPrice(signal.stopLoss)],
+        ['Sell below', formatPrice(signal.exitBelow)], ['Target', 'None (trails)']]
+      : text === 'HOLD' ? [['Rule bought', formatPrice(since.entry) + (since.date ? ' · ' + ymdShort(since.date) : '')],
+        ['Stop loss', formatPrice(signal.stopLoss)], ['Sell below', formatPrice(signal.exitBelow)], ['Since entry', formatR(since.gainR)]]
+      : text === 'SWING SELL' ? (signal.stopHit
+        ? [['Sell near', formatPrice(signal.ltp)], ['Stop hit', formatPrice(signal.stopHit)], [exitLabel(signal), formatPrice(signal.exitBelow)], ['ATR', formatPrice(ind.atr)]]
+        : [['Sell near', formatPrice(signal.ltp)], ['Broke below', formatPrice(signal.exitBelow)], ['20-day high', formatPrice(ind.high20)], ['ATR', formatPrice(ind.atr)]])
+      : text === 'WATCH' ? [['Buys above', formatPrice(signal.triggerAbove)], ['Distance', signal.triggerAbove && signal.ltp
+        ? formatPct((signal.triggerAbove - signal.ltp) / signal.ltp * 100) : '-'], [exitLabel(signal), formatPrice(signal.exitBelow)], ['ATR', formatPrice(ind.atr)]]
+      : [['20-day high', formatPrice(ind.high20)], ['20-day low', formatPrice(ind.low20)], ['ATR', formatPrice(ind.atr)], ['Rule', '20-day breakout']];
+    var reasons = (signal.reasons || []).slice(0, 3).map(escapeHtml).join(' <span aria-hidden="true">&middot;</span> ');
     var warnings = (signal.warnings || []).map(function (warning) { return '<li>' + escapeHtml(warning) + '</li>'; }).join('');
+    var meta = [
+      buy ? 'Qty ' + escapeHtml(plan ? plan.size.qty : '-') : '',
+      signal.riskPct != null ? 'Risk ' + formatPct(signal.riskPct) : '',
+      signal.provisional ? 'Provisional until the close' : '',
+      signal.sessionDate ? 'Daily bar ' + escapeHtml(ymdShort(signal.sessionDate)) : ''
+    ].filter(Boolean).map(function (m) { return '<span>' + m + '</span>'; }).join('');
+    var actions = buy ? renderMarkTradeAction(signal, 'SWING')
+      : hasOpenTrade(signal.symbol) ? '<div class="card-actions"><span class="held-chip"><i data-lucide="briefcase" aria-hidden="true"></i>In my trades' +
+        (text === 'SWING SELL' ? ': the rule sells' : '') + '</span></div>' : '';
     return '<article class="signal-card signal-card--' + tone + '">' +
-      '<header class="signal-card__head"><div><span class="signal-label signal-label--' + tone + '">' + escapeHtml(signalText) +
+      '<header class="signal-card__head"><div><span class="signal-label signal-label--' + tone + '">' + escapeHtml(text) +
       '</span><h2>' + escapeHtml(signal.name || signal.symbol || 'Unknown') + '</h2><p>' + escapeHtml(signal.symbol || '') +
-      '</p></div><div class="score"><strong>' + escapeHtml(signal.score == null ? '-' : signal.score) + '</strong><span>swing</span></div></header>' +
+      '</p></div><div class="score" title="Where the price sits in its 20-day range: 0 at the low, 100 at or above the high">' +
+      '<strong>' + escapeHtml(signal.score == null ? '-' : signal.score) + '</strong><span>range %</span></div></header>' +
       '<div class="price-row"><strong>' + formatPrice(signal.ltp) + '</strong><span class="' + changeTone(signal.changePct) + '">' + formatChange(signal.changePct) +
-      '</span></div><dl class="trade-levels"><div><dt>Entry zone</dt><dd>' + rangePrice(signal.entryLow, signal.entryHigh, signal.entry) +
-      '</dd></div><div><dt>Stop loss</dt><dd>' + formatPrice(signal.stopLoss) + '</dd></div><div><dt>Target</dt><dd>' + formatPrice(signal.target) +
-      '</dd></div><div><dt>Horizon</dt><dd>' + escapeHtml(signal.horizon || '-') + '</dd></div></dl><div class="signal-meta"><span>R:R 1:' +
-      formatNumber(signal.riskReward, 1) + (plan && plan.rr ? ' (1:' + formatNumber(plan.rr.rNet, 1) + ' after costs)' : '') +
-      '</span><span>Qty ' + escapeHtml(plan ? plan.size.qty : '-') + '</span><span>Move ' + formatPct(signal.expectedMovePct) + '</span><span>Risk ' +
-      formatPct(signal.riskPct) + '</span><span>Daily RSI ' + formatNumber(signal.indicators && signal.indicators.rsi, 0) + '</span></div>' +
-      renderSwingBreakdown(signal) +
+      '</span></div><dl class="trade-levels">' + levels.map(function (l) { return '<div><dt>' + escapeHtml(l[0]) + '</dt><dd>' + escapeHtml(l[1]) + '</dd></div>'; }).join('') +
+      '</dl>' + (meta ? '<div class="signal-meta">' + meta + '</div>' : '') +
       renderDataQuality(signal) +
       renderIntelligenceBlock(signal.intelligence, true) +
       (reasons ? '<p class="reasons">' + reasons + '</p>' : '') + (warnings ? '<ul class="warnings">' + warnings + '</ul>' : '') +
-      renderMarkTradeAction(signal, 'SWING') + '</article>';
-  }
-
-  function renderSwingBreakdown(signal) {
-    var b = signal.breakdown || {};
-    return '<div class="mini-breakdown">' +
-      miniMeter('Trend', b.trend, 25) +
-      miniMeter('Momentum', b.momentum, 20) +
-      miniMeter('Volume', b.volume, 15) +
-      miniMeter('Structure', b.structure, 20) +
-      miniMeter('Market', b.market, 10) +
-      miniMeter('R:R', b.riskReward, 10) +
-      '</div>';
+      actions + '</article>';
   }
 
   function renderIntelligenceCard(item) {
@@ -449,11 +567,6 @@
     }).join('') + '</ul>';
   }
 
-  function miniMeter(label, value, max) {
-    var pct = max ? Math.max(0, Math.min(100, Math.round(Number(value || 0) / max * 100))) : 0;
-    return '<div><span>' + escapeHtml(label) + '</span><i><b style="width:' + pct + '%"></b></i></div>';
-  }
-
   function intelligenceItems() {
     var bySymbol = state.data && state.data.intelligence ? state.data.intelligence.bySymbol || {} : {};
     var symbols = state.data && state.data.intelligence && state.data.intelligence.symbols ?
@@ -530,7 +643,9 @@
   }
 
   function formatPrice(value) { return value == null || value === '' ? '-' : 'Rs ' + Number(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-  function rangePrice(low, high, fallback) { return low != null && high != null ? formatPrice(low) + ' - ' + formatPrice(high) : formatPrice(fallback); }
+  function rangePrice(low, high, fallback) {
+    return low != null && high != null ? formatPrice(low) + ' - ' + formatPrice(high).replace(/^Rs\s*/, '') : formatPrice(fallback);
+  }
   function formatChange(value) { if (value == null || value === '') return ''; var number = Number(value); return (number > 0 ? '+' : '') + number.toFixed(2) + '%'; }
   function formatPct(value) { return value == null || value === '' ? '-' : Number(value).toFixed(2) + '%'; }
   function formatSignedPct(value) { if (value == null || value === '') return '-'; var number = Number(value); return (number > 0 ? '+' : '') + number.toFixed(2) + '%'; }
@@ -648,6 +763,7 @@
     }
     renderFilters();
     renderSignals();
+    if (mode === 'INTRADAY' || mode === 'SWING') loadSignalRecord(false);
 
     if (mode === 'TRADES') {
       startTradesTimer();
@@ -736,6 +852,8 @@
     stopIpoTimer();
     if (state.refreshTimer) window.clearTimeout(state.refreshTimer);
     state.data = null;
+    state.record = null;
+    state.recordAt = 0;
     state.trades = null;
     state.stocks = null;
     state.myIpos = null;
@@ -782,6 +900,7 @@
     if (initialMode) setMode(initialMode, { keepHash: true });
     else { renderFilters(); renderSignals(); }
     load(false);
+    loadSignalRecord(false);
     if (initialMode !== 'TRADES') loadTrades({ silent: true });
     if (initialMode !== 'IPO') window.setTimeout(function () { loadIpoBoard(false); }, 4000);
     resumePush();
@@ -1227,9 +1346,10 @@
   function renderTradeCard(t, today) {
     var open = t.status === 'OPEN';
     var isShort = t.side === 'SELL';
-    var tone = !open ? 'closed' : t.stopHitAt ? 'sell' : t.targetHitAt ? 'buy' : 'wait';
+    var tone = !open ? 'closed' : t.stopHitAt || t.exitSignalAt ? 'sell' : t.targetHitAt ? 'buy' : 'wait';
     var status = !open ? 'Closed' + (t.closedAt ? ' ' + t.closedAt : '')
       : t.stopHitAt ? 'Stop loss hit ' + t.stopHitAt
+      : t.exitSignalAt ? 'Swing rule says sell (' + t.exitSignalAt + ')'
       : t.targetHitAt ? 'Target hit ' + t.targetHitAt
       : 'Watching';
     var stale = open && t.type === 'INTRADAY' && t.addedDate && today && t.addedDate !== today;
@@ -1345,6 +1465,7 @@
       : text.indexOf('SELL') !== -1 ? 'SELL'
       : text.indexOf('BUY') !== -1 ? 'BUY'
       : signal.direction === 'SHORT' ? 'SELL' : 'BUY';
+    var swing = type === 'SWING';
     openTradeDialog({
       symbol: symbol,
       name: signal.name,
@@ -1352,11 +1473,17 @@
       side: side,
       entry: signal.ltp != null ? signal.ltp : signal.entry,
       qty: plan && plan.size.qty > 0 ? plan.size.qty : '',
-      target: signal.target,
+      target: swing ? '' : signal.target,
       stopLoss: signal.stopLoss,
-      atr: signal.indicators && signal.indicators.atr
-    }, false, 'Pre-filled from the ' + (type === 'SWING' ? 'swing' : 'intraday') +
-      ' signal. Change the numbers to match your actual order.');
+      atr: signal.indicators && signal.indicators.atr,
+      notes: swing ? swingExitNote(signal.exitBelow) : ''
+    }, false, swing
+      ? 'Pre-filled from the swing call. The rule has no target: it sells on a daily close below the ' + SWING_EXIT_NAME + ', and you get an alert when that happens. Change the numbers to match your order.'
+      : 'Pre-filled from the intraday signal. Change the numbers to match your actual order.');
+  }
+
+  function swingExitNote(exitBelow) {
+    return exitBelow > 0 ? 'Swing rule: sell on a daily close below the ' + SWING_EXIT_NAME + ' (' + formatPrice(exitBelow) + ' today; it rises over time).' : '';
   }
 
   // Trade dialog -----------------------------------------------------------
@@ -1398,20 +1525,27 @@
   /* Live charges, reward:risk after costs and breakeven while the trade form is filled in. */
   function updateTradeFormCheck() {
     var box = document.getElementById('tradeFormCheck');
+    tradeForm.elements.target.placeholder = tradeForm.elements.type.value === 'SWING' ? 'Optional for swing' : '';
     var p = readTradeForm();
     var plan = userPlan();
-    if (!(p.entry > 0) || !(p.qty > 0) || !(p.target > 0) || tradeProblem(p)) { box.hidden = true; return; }
+    var hasTarget = p.target > 0;
+    if (!(p.entry > 0) || !(p.qty > 0) || (!hasTarget && p.type !== 'SWING') || tradeProblem(p)) { box.hidden = true; return; }
     var segment = TC.segmentOf(p.type);
     var parts = [];
     var be = TC.breakevenExit(p.side, segment, p.entry, p.qty, plan.broker);
-    var atTarget = TC.tradeCharges(p.side, segment, p.entry, p.target, p.qty, plan.broker);
+    var atTarget = TC.tradeCharges(p.side, segment, p.entry, hasTarget ? p.target : p.entry, p.qty, plan.broker);
     parts.push('Charges about ' + formatPrice(atTarget.totalCharges) + ' (' + atTarget.broker + ')');
     if (be) parts.push('breakeven ' + formatPrice(be));
     if (p.stopLoss !== '' && p.stopLoss > 0 && !state.editingTradeId) {
-      var rr = TC.rrAfterCosts({ plan: plan, entry: p.entry, stop: p.stopLoss, target: p.target, qty: p.qty, side: p.side, type: p.type });
-      if (rr) {
-        parts.push('risk ' + formatPrice(rr.riskAmount) + ' (' + formatNumber(rr.riskAmount / plan.capital * 100, 2) + '% of capital)');
-        parts.push('R:R after costs 1:' + formatNumber(rr.rNet, 2));
+      if (hasTarget) {
+        var rr = TC.rrAfterCosts({ plan: plan, entry: p.entry, stop: p.stopLoss, target: p.target, qty: p.qty, side: p.side, type: p.type });
+        if (rr) {
+          parts.push('risk ' + formatPrice(rr.riskAmount) + ' (' + formatNumber(rr.riskAmount / plan.capital * 100, 2) + '% of capital)');
+          parts.push('R:R after costs 1:' + formatNumber(rr.rNet, 2));
+        }
+      } else {
+        var risk = Math.abs(p.entry - p.stopLoss) * p.qty + TC.tradeCharges(p.side, segment, p.entry, p.stopLoss, p.qty, plan.broker).totalCharges;
+        parts.push('risk ' + formatPrice(risk) + ' (' + formatNumber(risk / plan.capital * 100, 2) + '% of capital)');
       }
     }
     box.textContent = parts.join(' · ');
@@ -1439,22 +1573,23 @@
     if (!/^[A-Z0-9&-]{1,20}$/.test(p.symbol)) return 'Enter the exact NSE symbol, for example TATASTEEL.';
     if (!(p.entry > 0)) return 'Enter your entry price.';
     if (!(p.qty > 0) || Math.round(p.qty) !== p.qty) return 'Quantity must be a whole number of shares.';
-    if (!(p.target > 0)) return 'Enter a target price for the alert.';
+    var hasTarget = p.target > 0;
+    if (!hasTarget && p.type !== 'SWING') return 'Enter a target price for the alert.';
     if (p.stopLoss !== '' && !(p.stopLoss > 0)) return 'Stop loss must be a positive price, or leave it blank.';
     // A trailed stop may pass the entry to lock in profit, but stays on the right side of the price and target.
     var editing = state.editingTradeId ? findTrade(state.editingTradeId) : null;
     var ltp = editing && editing.side === p.side && editing.ltp > 0 ? editing.ltp : null;
     if (p.side === 'BUY') {
-      if (p.target <= p.entry) return 'For a buy, the target must be above your entry price.';
+      if (hasTarget && p.target <= p.entry) return 'For a buy, the target must be above your entry price.';
       if (p.stopLoss !== '' && p.stopLoss >= p.entry) {
         if (!ltp) return 'For a buy, the stop loss must be below your entry price.';
-        if (p.stopLoss >= ltp || p.stopLoss >= p.target) return 'A trailed stop must stay below the current price (' + formatPrice(ltp) + ') and the target.';
+        if (p.stopLoss >= ltp || (hasTarget && p.stopLoss >= p.target)) return 'A trailed stop must stay below the current price (' + formatPrice(ltp) + ') and the target.';
       }
     } else {
-      if (p.target >= p.entry) return 'For a short sell, the target must be below your entry price.';
+      if (hasTarget && p.target >= p.entry) return 'For a short sell, the target must be below your entry price.';
       if (p.stopLoss !== '' && p.stopLoss <= p.entry) {
         if (!ltp) return 'For a short sell, the stop loss must be above your entry price.';
-        if (p.stopLoss <= ltp || p.stopLoss <= p.target) return 'A trailed stop must stay above the current price (' + formatPrice(ltp) + ') and the target.';
+        if (p.stopLoss <= ltp || (hasTarget && p.stopLoss <= p.target)) return 'A trailed stop must stay above the current price (' + formatPrice(ltp) + ') and the target.';
       }
     }
     return '';
@@ -1481,8 +1616,11 @@
         : await apiCall('addTrade', payload);
       closeModal(tradeDialog);
       toast(editingId ? 'Trade updated.'
-        : 'Saved. You will get an alert when ' + payload.symbol + ' reaches ' + formatPrice(payload.target) +
-          (payload.stopLoss !== '' ? ' or its stop loss ' + formatPrice(payload.stopLoss) : '') + '.');
+        : payload.target > 0
+          ? 'Saved. You will get an alert when ' + payload.symbol + ' reaches ' + formatPrice(payload.target) +
+            (payload.stopLoss !== '' ? ' or its stop loss ' + formatPrice(payload.stopLoss) : '') + '.'
+          : 'Saved. You will get an alert ' + (payload.stopLoss !== '' ? 'at the stop loss ' + formatPrice(payload.stopLoss) + ' and ' : '') +
+            'when ' + payload.symbol + ' falls under its ' + SWING_EXIT_NAME + ' near the close.');
       if (res.warning) toast(res.warning, 'warn');
       if (!editingId && res.monitorInstalled === false) {
         toast('The price monitor is starting up. Alerts begin within 15 minutes.', 'warn');
@@ -1514,7 +1652,8 @@
       symbol: symbol, name: signal.name || symbol, type: type, side: side,
       entry: entry, stop: signal.stopLoss, target: signal.target,
       qty: plan && plan.size.qty > 0 ? plan.size.qty : '',
-      atr: signal.indicators && signal.indicators.atr
+      atr: signal.indicators && signal.indicators.atr,
+      exitBelow: type === 'SWING' ? signal.exitBelow : null
     });
   }
 
@@ -1556,7 +1695,7 @@
     var trades = state.trades ? state.trades.trades : null;
     var g = TC.gate({
       plan: plan, type: c.type, side: c.side, entry: v.entry, stop: v.stop, target: v.target, qty: v.qty,
-      trades: trades, regime: state.data && state.data.regime, calendar: state.data && state.data.calendar
+      exitBelow: c.exitBelow, exitName: SWING_EXIT_NAME, trades: trades, regime: state.data && state.data.regime, calendar: state.data && state.data.calendar
     });
     var size = v.stop > 0 ? TC.sizePosition({ plan: plan, entry: v.entry, stop: v.stop, side: c.side, type: c.type,
       allowedRisk: g.breaker ? g.breaker.allowedRisk : null }) : null;
@@ -1615,7 +1754,7 @@
     checkBody.innerHTML = html;
     refreshIcons();
     var placed = checkForm.querySelector('[data-check="placed"]');
-    placed.disabled = !(v.qty > 0) || !(v.target > 0);
+    placed.disabled = !(v.qty > 0) || (!(v.target > 0) && c.type !== 'SWING');
   }
 
   function orderTicket(c, v, g) {
@@ -1628,6 +1767,7 @@
     ];
     if (v.stop > 0) lines.push('Stop loss: ' + formatPrice(v.stop) + (intraday ? ' (stop-loss order)' : ' (GTT or stop-loss order)'));
     if (v.target > 0) lines.push('Target: ' + formatPrice(v.target));
+    else if (c.exitBelow > 0) lines.push('Exit: sell on a daily close below ' + formatPrice(c.exitBelow) + ' (' + SWING_EXIT_NAME + '; it rises over time)');
     if (g.risk != null) lines.push('Risk ' + formatPrice(g.risk) + (g.rr ? ' · R:R after costs 1:' + formatNumber(g.rr.rNet, 2) : ''));
     if (intraday) lines.push('Square off before 15:15 IST');
     return lines.join('\n');
@@ -1657,7 +1797,7 @@
       closeModal(checkDialog);
       openTradeDialog({
         symbol: c.symbol, name: c.name, type: c.type, side: c.side, entry: v.entry, qty: v.qty,
-        target: v.target, stopLoss: v.stop, atr: c.atr
+        target: v.target, stopLoss: v.stop, atr: c.atr, notes: c.exitBelow > 0 && !(v.target > 0) ? swingExitNote(c.exitBelow) : ''
       }, false, 'From your trade check. Change the numbers to match your actual fill.');
     } else if (what === 'plan') {
       closeModal(checkDialog);

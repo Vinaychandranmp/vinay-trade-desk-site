@@ -438,7 +438,9 @@
 
   /**
    * The pre-trade checklist (discipline.py gate) for one planned trade.
-   * o: { type, side, entry, stop, target, qty, plan, trades, regime, calendar, now }
+   * o: { type, side, entry, stop, target, qty, plan, trades, regime, calendar, now, exitBelow, exitName }
+   * exitBelow: a trailing exit level instead of a target (the swing rule's 3-month low);
+   * exitName names it (default '3-month low').
    * Verdict: PASS, PASS-WITH-WARNINGS or BLOCK.
    */
   function gate(o) {
@@ -490,7 +492,11 @@
 
     // 3. Target and reward:risk after costs
     var rr = null;
-    if (!(target > 0)) item(items, 'target', 'Reward to risk', 'WARN', 'No target or exit plan for the winning case.');
+    var exitBelow = num(o.exitBelow);
+    if (!(target > 0) && long && exitBelow > 0 && exitBelow < entry) {
+      item(items, 'target', 'Exit plan', 'PASS', 'No fixed target: sell on a daily close below ' + inr(exitBelow) +
+        ' (the ' + (o.exitName || '3-month low') + ', which rises as the trend runs).');
+    } else if (!(target > 0)) item(items, 'target', 'Reward to risk', 'WARN', 'No target or exit plan for the winning case.');
     else if (unitRisk) {
       var reward = long ? target - entry : entry - target;
       if (reward <= 0) item(items, 'target', 'Reward to risk', 'BLOCK', 'Target ' + target + ' is not beyond entry for a ' + (long ? 'buy' : 'short') + '.');

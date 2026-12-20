@@ -98,6 +98,8 @@
     .card.strong-buy  { border-left-color: var(--green); }
     .card.buy         { border-left-color: var(--green-dim); }
     .card.swing-buy   { border-left-color: var(--green); }
+    .card.swing-sell  { border-left-color: var(--red, #dc2626); }
+    .card.hold        { border-left-color: #16a34a; }
     .card.strong-sell { border-left-color: var(--red); }
     .card.sell        { border-left-color: var(--red-dim); }
     .card.wait        { border-left-color: var(--amber); }
@@ -120,6 +122,8 @@
     .badge.strong-buy  { background: var(--green); color: #04240f; }
     .badge.buy         { background: var(--green-dim); color: #d1fae5; }
     .badge.swing-buy   { background: var(--green); color: #04240f; }
+    .badge.swing-sell  { background: var(--red, #dc2626); color: #fff; }
+    .badge.hold        { background: #166534; color: #fff; }
     .badge.strong-sell { background: var(--red); color: #2b0505; }
     .badge.sell        { background: var(--red-dim); color: #fee2e2; }
     .badge.wait        { background: #78350f; color: #fef3c7; }
@@ -273,6 +277,8 @@
     <div class="filters" id="swingFilters">
       <div class="chip active" data-f="ACTIONABLE" onclick="swingFilter(this)">Actionable</div>
       <div class="chip" data-f="SWING_BUY" onclick="swingFilter(this)">Swing buy</div>
+      <div class="chip" data-f="SWING_SELL" onclick="swingFilter(this)">Swing sell</div>
+      <div class="chip" data-f="HOLD" onclick="swingFilter(this)">Holding</div>
       <div class="chip" data-f="WATCH" onclick="swingFilter(this)">Watch</div>
       <div class="chip" data-f="ALL" onclick="swingFilter(this)">All</div>
     </div>
@@ -297,7 +303,7 @@
         with the same engine the live scanner uses, with no visibility of
         future bars. Entries fill at the next bar's open; when a bar
         contains both target and stop, the loss is booked. Costs of
-        0.06% round trip are deducted.
+        0.18% round trip are deducted (MIS charges plus slippage).
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <label style="font-size:12px;color:var(--muted)">Min score
@@ -592,7 +598,7 @@ function renderTiles(d) {
   var html = '';
   html += tile('Buy signals', s.buys, 'score ≥ 65 long');
   html += tile('Sell signals', s.sells, 'score ≥ 65 short');
-  html += tile('Swing buys', s.swingBuys || 0, (s.swingWatch || 0) + ' watch');
+  html += tile('Swing calls', (s.swingBuys || 0) + ' / ' + (s.swingSells || 0), 'buy / sell · ' + (s.swingHolds || 0) + ' holding');
   html += tile('Watching', s.waits, 'setup not confirmed');
   html += tile('Best score', top ? top.score + '/100' : '—',
                top ? top.symbol + ' · ' + top.signal : 'nothing scored');
@@ -682,8 +688,10 @@ function renderSwingCards() {
   var list = (STATE.data.swingResults || []).filter(function (r) {
     if (f === 'ALL') return true;
     if (f === 'SWING_BUY') return r.signal === 'SWING BUY';
+    if (f === 'SWING_SELL') return r.signal === 'SWING SELL';
+    if (f === 'HOLD') return r.signal === 'HOLD';
     if (f === 'WATCH') return r.signal === 'WATCH';
-    return r.signal === 'SWING BUY' || r.signal === 'WATCH';
+    return r.signal === 'SWING BUY' || r.signal === 'SWING SELL';
   });
 
   if (!list.length) {
@@ -715,20 +723,20 @@ function swingCard(r) {
        (up ? '+' : '') + (r.changePct == null ? '—' : r.changePct + '%') +
        '</div></div></div>';
 
+  // 20-day breakout rule (Scanner.gs): no target; exits on a close below the 3-month low (exitBelow).
+  var ind = r.indicators || {};
   h += '<div class="levels">' +
-    lv('Entry', '₹' + fmt(r.entryLow) + '–' + fmt(r.entryHigh), '') +
-    lv('Target', '₹' + fmt(r.target), 't') +
-    lv('Stop loss', '₹' + fmt(r.stopLoss), 's') +
+    lv(r.signal === 'HOLD' ? 'Rule entry' : 'Price', '₹' + fmt(r.entry != null ? r.entry : r.ltp), '') +
+    lv('Stop loss', r.stopLoss == null ? '—' : '₹' + fmt(r.stopLoss), 's') +
+    lv(r.signal === 'WATCH' ? 'Buys above' : 'Exit below', '₹' + fmt(r.signal === 'WATCH' ? r.triggerAbove : r.exitBelow), 't') +
     '</div>';
 
   h += '<div class="meta">' +
-    '<span>Score <b>' + r.score + '/100</b></span>' +
-    '<span>Horizon <b>' + esc(r.horizon || '—') + '</b></span>' +
-    '<span>R:R <b>1:' + (r.riskReward == null ? '—' : r.riskReward) + '</b></span>' +
-    '<span>Move <b>' + r.expectedMovePct + '%</b></span>' +
-    '<span>Risk <b>' + r.riskPct + '%</b></span>' +
-    '<span>Daily RSI <b>' + (r.indicators.rsi == null ? '—' : r.indicators.rsi) +
-    '</b></span></div>';
+    '<span>20-day high <b>₹' + fmt(ind.high20) + '</b></span>' +
+    '<span>20-day low <b>₹' + fmt(ind.low20) + '</b></span>' +
+    '<span>ATR <b>₹' + fmt(ind.atr) + '</b></span>' +
+    (r.riskPct != null ? '<span>Risk <b>' + r.riskPct + '%</b></span>' : '') +
+    '</div>';
 
   h += intelSnippet(r.intelligence);
   h += '<div class="reasons">' +

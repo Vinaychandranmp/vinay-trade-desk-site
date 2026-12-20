@@ -87,6 +87,7 @@ h1 { font-size: 19px; line-height: 1.2; }
 .signal-card--buy { border-left-color: var(--green); }
 .signal-card--sell { border-left-color: var(--red); }
 .signal-card--watch { border-left-color: var(--amber); }
+.signal-card--hold { border-left-color: #3f7fbf; }
 .signal-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .signal-card h2 { margin-top: 7px; font-size: 16px; line-height: 1.2; }
 .signal-card__head p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
@@ -95,6 +96,7 @@ h1 { font-size: 19px; line-height: 1.2; }
 .signal-label--sell { background: #fdeae8; color: #922018; }
 .signal-label--wait { background: #fff1dd; color: #845000; }
 .signal-label--watch { background: #fff1dd; color: #845000; }
+.signal-label--hold { background: #e6f0fb; color: #1f548a; }
 .signal-label--intel { background: #e8effd; color: #244c92; }
 .score { min-width: 46px; display: grid; justify-items: end; color: var(--muted); font-size: 10px; text-transform: uppercase; }
 .score strong { color: var(--ink); font-size: 21px; line-height: 1; font-variant-numeric: tabular-nums; }
@@ -104,7 +106,7 @@ h1 { font-size: 19px; line-height: 1.2; }
 .trade-levels { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
 .trade-levels div { min-width: 0; min-height: 59px; padding: 9px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .trade-levels dt { color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; }
-.trade-levels dd { margin: 5px 0 0; overflow: hidden; color: var(--ink); font-size: 12px; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
+.trade-levels dd { margin: 5px 0 0; color: var(--ink); font-size: 12px; font-weight: 800; overflow-wrap: anywhere; }
 .signal-meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--muted); font-size: 11px; }
 .data-quality { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; color: #4f5c72; font-size: 10.5px; }
 .data-quality span { padding: 4px 6px; border: 1px solid #d8dfeb; border-radius: 4px; background: #f4f6fb; }
@@ -135,6 +137,16 @@ h1 { font-size: 19px; line-height: 1.2; }
 .reasons { margin: 13px 0 0; color: var(--ink); font-size: 12px; line-height: 1.55; }
 .reasons span { padding: 0 4px; color: #a0adc2; }
 .warnings { margin: 12px 0 0; padding: 9px 0 0 18px; border-top: 1px solid #f4dfbc; color: #875000; font-size: 11px; line-height: 1.45; }
+.track-record { grid-column: 1 / -1; padding: 12px 14px; display: grid; gap: 4px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); font-size: 12px; line-height: 1.5; }
+.track-record p { margin: 0; }
+.track-record__bt { color: var(--muted); }
+.track-record summary { margin-top: 4px; color: var(--teal-dark); font-weight: 700; cursor: pointer; }
+.track-record ul { margin: 8px 0 0; padding: 0; display: grid; gap: 4px; list-style: none; }
+.track-record li { display: grid; grid-template-columns: 52px minmax(70px, 1fr) 90px 150px minmax(0, 1fr); gap: 8px; color: var(--muted); font-size: 11px; }
+.track-record li strong { color: var(--ink); }
+.track-record .positive { color: var(--green); font-weight: 800; }
+.track-record .negative { color: var(--red); font-weight: 800; }
+@media (max-width: 640px) { .track-record li { grid-template-columns: 46px 1fr 1fr; } .track-record li span:nth-child(3), .track-record li span:last-child { display: none; } }
 .empty-state { min-height: 260px; display: grid; place-items: center; border: 1px dashed #c9d2e1; border-radius: 7px; color: var(--muted); font-size: 13px; }
 .site-footer { min-height: 52px; padding: 12px clamp(16px, 3vw, 42px); display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 9px; border-top: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 12px; text-align: center; }
 .site-footer a { color: var(--teal-dark); font-weight: 700; }

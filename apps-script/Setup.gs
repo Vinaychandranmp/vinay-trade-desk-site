@@ -189,10 +189,7 @@ function migrateFreeSourceDefaults_(sheet) {
 function repairStaleSymbols_(sheet) {
   if (!sheet || sheet.getLastRow() < 2) return;
 
-  const replacements = {
-    TATAMOTORS: ['TMPV', 'Tata Motors Passenger Vehicles'],
-    LTIM:       ['LTM',  'LTM Limited']
-  };
+  const replacements = RENAMED_SYMBOLS_;   // AppApi.gs
 
   const rowCount = sheet.getLastRow() - 1;
   const rows = sheet.getRange(2, 1, rowCount, 3).getValues();
@@ -279,7 +276,7 @@ var DEFAULT_UNIVERSE_ = [
   ['LTM',        'LTM Limited',              true],
   ['DLF',        'DLF',                      true],
   ['VEDL',       'Vedanta',                  true],
-  ['ZOMATO',     'Eternal (Zomato)',         false],
+  ['ETERNAL',    'Eternal (Zomato)',         false],
   ['IRCTC',      'IRCTC',                    false],
   ['PNB',        'Punjab National Bank',     false],
   ['BANKBARODA', 'Bank of Baroda',           false],
@@ -320,8 +317,6 @@ var DEFAULT_SETTINGS_ = [
    'Cap on simultaneous open paper positions'],
   ['DASHBOARD_MIN_SCORE', 0,
    'Hide intraday results below this score on the dashboard'],
-  ['SWING_MIN_SCORE', 0,
-   'Hide swing setups below this score on the dashboard'],
   ['SWING_MAX_PRICE', 0,
    'Exclude swing setups priced above this (e.g. 500); 0 = no cap'],
   ['DASHBOARD_INTELLIGENCE_LIMIT', 8,

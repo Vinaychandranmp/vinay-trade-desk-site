@@ -254,6 +254,7 @@ function computeIndicators(bars, day, ltpOverride, light) {
 }
 
 function analyseSymbol(symbol, name, intra, day, market) {
+  day = intradayDaily_(day);
   const bars = intra.bars;
   if (bars.length < CONFIG.MIN_INTRADAY_BARS) return null;
 
@@ -376,159 +377,117 @@ function analyseSymbol(symbol, name, intra, day, market) {
 }
 
 // =====================================================================
-// Swing analysis (delivery-style long setups)
+// Swing analysis: the 20-day breakout rule (delivery, long only)
 // =====================================================================
+//
+// Picked by backtest (tools/backtest, Dec 2026) over the old 0-100 swing
+// score, which showed no edge on ten years of NSE data. The rule:
+//   BUY   a daily close above the highest high of the previous 20 sessions;
+//         buy at the next open (or near the close).
+//   SELL  a daily close below the lowest low of the previous 20 sessions;
+//         sell at the next open. A stop 2 x ATR(14) under the fill also
+//         rests in the market from the first day.
+// No target and no time limit: it won about one trade in three in the test
+// and relies on the winners running. Cash-market shorts cannot be held
+// overnight, so a SWING SELL means "sell if you hold it", never "short it".
+
+/**
+ * Intraday scoring reads the last ~6 months of daily bars, as it was
+ * backtested; the swing rule needs the full year to follow its exit.
+ */
+function intradayDaily_(day) {
+  const keep = CONFIG.INTRADAY_DAILY_BARS || 0;
+  return keep && day && day.ok && day.bars && day.bars.length > keep
+    ? Object.assign({}, day, { bars: day.bars.slice(-keep) }) : day;
+}
 
 function analyseSwingSymbol(symbol, name, day, market) {
+  const R = CONFIG.SWING_RULE;
   const bars = day && day.bars ? day.bars : [];
-  if (bars.length < 60) return null;
+  if (bars.length < R.ENTRY_N + R.EXIT_N) return null;      // enough history to replay the rule
 
-  const c = closes(bars);
-  const h = highs(bars);
-  const l = lows(bars);
-  const ltp = last(c);
-  if (ltp < CONFIG.MIN_PRICE) return null;
+  const n = bars.length;
+  const lastBar = bars[n - 1];
+  const ltp = lastBar.c;
+  if (!(ltp >= CONFIG.MIN_PRICE)) return null;
   const maxPrice = swingMaxPrice_();
   if (maxPrice > 0 && ltp > maxPrice) return null;
 
-  const e20Series = emaSeries(c, 20);
-  const e50Series = emaSeries(c, 50);
-  const e20 = last(e20Series);
-  const e50 = last(e50Series);
-  const e200 = c.length >= 200 ? ema(c, 200) : null;
-  const r = rsi(c, 14);
-  const m = macd(c);
-  const a = atr(bars, 14) || ltp * 0.02;
-  const rv = relativeVolume(bars, 20);
-  const roc20 = roc(c, 20);
-  const high20 = highestBeforeLast_(h, 20);
-  const low20 = lowestBeforeLast_(l, 20);
-  const high55 = highestBeforeLast_(h, 55);
-  const prevClose = nth(c, 1);
-  const changePct = prevClose ? (ltp - prevClose) / prevClose * 100 : null;
-
-  const components = {
-    trend: 0,
-    momentum: 0,
-    volume: 0,
-    structure: 0,
-    market: 0,
-    riskReward: 0
+  const atrs = atrSeries(bars, R.ATR_N);
+  const atrAt = function (i) {
+    const k = i - R.ATR_N;
+    return k >= 0 && k < atrs.length ? atrs[k] : null;
   };
+  const a = atrAt(n - 1) || ltp * 0.02;
+  const high20 = highestBeforeLast_(highs(bars), R.ENTRY_N);
+  const low20 = lowestBeforeLast_(lows(bars), R.ENTRY_N);   // the 20-day range: the card's number and WATCH
+  const exitLow = lowestBeforeLast_(lows(bars), R.EXIT_N);  // the rule sells on a close below this
+  const exitName = R.EXIT_NAME || R.EXIT_N + '-day low';
+  const prevClose = bars[n - 2].c;
+  const changePct = prevClose ? (ltp - prevClose) / prevClose * 100 : null;
+  const rule = swingRulePosition_(bars, atrAt);
+  const pos = rule.pos;
+  const sessionDate = istYmd_(new Date(lastBar.t));
+
+  // During market hours the last daily bar is still forming: the rule acts
+  // on the closing price, so a BUY or SELL is provisional until 15:30.
+  const forming = swingSessionOpen_() && sessionDate === istYmd_(new Date());
+
   const reasons = [];
   const warnings = [];
-
-  if (e20 != null && e50 != null && e20 > e50) {
-    components.trend += 8;
-    reasons.push('Daily EMA20 above EMA50');
-  }
-  if (e20 != null && ltp > e20) components.trend += 5;
-  if (seriesSlopeUp_(e20Series, 5)) components.trend += 4;
-  if (seriesSlopeUp_(e50Series, 10)) components.trend += 4;
-  if (e200 == null) components.trend += 2;
-  else if (ltp > e200) {
-    components.trend += 4;
-    reasons.push('Price above EMA200');
-  }
-  components.trend = clamp_(components.trend, 0, 25);
-
-  if (r != null) {
-    if (r >= 52 && r <= 68) {
-      components.momentum += 8;
-      reasons.push('Daily RSI in swing zone');
-    } else if (r > 68 && r <= 75) {
-      components.momentum += 5;
-    } else if (r >= 45 && r < 52) {
-      components.momentum += 4;
-    } else if (r > 75) {
-      components.momentum += 1;
-      warnings.push('Daily RSI is extended');
-    }
-  }
-  if (m && m.hist != null) {
-    if (m.hist > 0 && m.rising) {
-      components.momentum += 6;
-      reasons.push('Daily MACD improving');
-    } else if (m.hist > 0) {
-      components.momentum += 4;
-    } else if (m.histPrev != null && m.hist > m.histPrev) {
-      components.momentum += 2;
-    }
-  }
-  if (roc20 != null && roc20 > 0) {
-    components.momentum += Math.min(6, roc20 * 0.8);
-  }
-  components.momentum = clamp_(components.momentum, 0, 20);
-
-  if (rv != null) {
-    if (rv >= 2.0) components.volume = 15;
-    else if (rv >= 1.5) components.volume = 12;
-    else if (rv >= 1.2) components.volume = 9;
-    else if (rv >= 1.0) components.volume = 6;
-    else if (rv >= 0.7) components.volume = 3;
-    else components.volume = 1;
-    if (rv >= 1.2) reasons.push('Daily volume ' + rv.toFixed(1) + 'x average');
-  }
-
-  if (high20 != null && ltp > high20) {
-    components.structure += 10;
-    reasons.push('20-day breakout');
-  } else if (e20 != null && ltp >= e20 &&
-             Math.abs(ltp - e20) / ltp * 100 <= 2.5) {
-    components.structure += 7;
-    reasons.push('Pullback holding EMA20');
-  }
-  if (high55 != null && ltp > high55) {
-    components.structure += 5;
-    reasons.push('55-day high');
-  }
-  if (low20 != null && ltp > low20 * 1.04) components.structure += 3;
-  if (bars[bars.length - 1].c > bars[bars.length - 1].o) {
-    components.structure += 2;
-  }
-  components.structure = clamp_(components.structure, 0, 20);
-
-  if (market && market.ok) {
-    if (market.dailyTrend === 'BULLISH') {
-      components.market += 5;
-      reasons.push('NIFTY daily trend supportive');
-    } else if (market.dailyTrend === 'BEARISH') {
-      warnings.push('NIFTY daily trend is bearish');
-    } else {
-      components.market += 2;
-    }
-    components.market += clamp_((market.strength || 0) * 0.35 + 3, 0, 5);
-  } else {
-    components.market = 4;
-  }
-  components.market = clamp_(components.market, 0, 10);
-
-  const levels = computeSwingLevels_(ltp, a, bars);
-  components.riskReward = scoreSwingRiskReward_(levels.riskReward);
-  if (levels.riskReward == null || levels.riskReward < 1.8) {
-    warnings.push('Swing risk:reward below 1:1.8');
-  }
-  if (e20 != null && ltp > e20 * 1.08) {
-    warnings.push('Price is stretched above EMA20');
-  }
-
-  const total = clamp_(
-    components.trend +
-    components.momentum +
-    components.volume +
-    components.structure +
-    components.market +
-    components.riskReward, 0, 100);
-
   let signal = 'AVOID', cls = 'avoid';
-  if (total >= CONFIG.THRESHOLDS.SWING_BUY &&
-      levels.riskReward != null && levels.riskReward >= 1.8) {
-    signal = 'SWING BUY';
-    cls = 'swing-buy';
-  } else if (total >= CONFIG.THRESHOLDS.SWING_WATCH) {
-    signal = 'WATCH';
-    cls = 'watch';
+  let entry = null, stopLoss = null, triggerAbove = null, since = null;
+
+  if (pos) {
+    since = {
+      date: istYmd_(new Date(pos.t)),
+      entry: roundPrice(pos.entry),
+      stop: roundPrice(pos.stop),
+      gainR: pos.entry > pos.stop ? round2_((ltp - pos.entry) / (pos.entry - pos.stop)) : null
+    };
+    if (ltp < exitLow) {
+      signal = 'SWING SELL'; cls = 'swing-sell';
+      entry = ltp;
+      reasons.push((forming ? 'Trading below' : 'Closed below') + ' the ' + exitName + ' ' + rupees_(exitLow) +
+        ': sell if you hold it (at the next open, or near the close)');
+    } else {
+      signal = 'HOLD'; cls = 'hold';
+      entry = pos.entry;
+      stopLoss = roundPrice(Math.max(pos.stop, 0));
+      reasons.push('Rule bought on ' + ymdLabel_(since.date) + ' at about ' + rupees_(pos.entry) +
+        '; holding while it closes above the ' + exitName + ' ' + rupees_(exitLow));
+      if (ltp > high20) reasons.push('New 20-day high');
+    }
+  } else if (ltp > high20) {
+    signal = 'SWING BUY'; cls = 'swing-buy';
+    entry = ltp;
+    stopLoss = roundPrice(ltp - R.STOP_ATR * a);
+    reasons.push((forming ? 'Trading above' : 'Closed above') + ' the 20-day high ' + rupees_(high20));
+    reasons.push('Stop ' + rupees_(stopLoss) + ' (2 x ATR); sell on a close below the ' + exitName + ' ' + rupees_(exitLow) +
+      ', which rises as the trend runs');
+  } else if (ltp < exitLow || rule.stoppedLast) {
+    signal = 'SWING SELL'; cls = 'swing-sell';
+    entry = ltp;
+    reasons.push(rule.stoppedLast ? 'Hit the rule\'s 2 x ATR stop ' + (forming ? 'today' : 'on ' + ymdLabel_(sessionDate)) +
+        ' at ' + rupees_(rule.stopHit) + ': sell if you still hold it'
+      : (forming ? 'Trading below' : 'Closed below') + ' the ' + exitName + ' ' + rupees_(exitLow) + ': sell if you hold it');
+  } else if (high20 > 0 && (high20 - ltp) / ltp * 100 <= R.WATCH_PCT) {
+    signal = 'WATCH'; cls = 'watch';
+    triggerAbove = roundPrice(high20);
+    reasons.push(round2_((high20 - ltp) / ltp * 100) + '% under the 20-day high: buys on a close above ' + rupees_(high20));
+  } else {
+    reasons.push('No setup: between the 20-day high ' + rupees_(high20) + ' and low ' + rupees_(low20));
   }
+
+  if (forming && (signal === 'SWING BUY' || signal === 'SWING SELL')) {
+    warnings.push('Not final until the 15:30 close: the rule acts on the closing price.');
+  }
+  if (signal === 'SWING BUY' && stopLoss && (ltp - stopLoss) / ltp * 100 > 8) {
+    warnings.push('Wide stop: ' + round2_((ltp - stopLoss) / ltp * 100) + '% below the price. Size the position down.');
+  }
+
+  const range = high20 - low20;
+  const position = range > 0 ? clamp_((ltp - low20) / range * 100, 0, 100) : 50;
 
   return {
     symbol: symbol,
@@ -538,98 +497,96 @@ function analyseSwingSymbol(symbol, name, day, market) {
     direction: 'LONG',
     signal: signal,
     signalClass: cls,
-    score: Math.round(total),
-    confidence: Math.round(total),
-    horizon: estimateSwingHorizon_(levels.rewardAtr),
-    entry: levels.entry,
-    entryLow: levels.entryLow,
-    entryHigh: levels.entryHigh,
-    target: levels.target,
-    target2: levels.target2,
-    stopLoss: levels.stopLoss,
-    riskReward: levels.riskReward,
-    expectedMovePct: levels.expectedMovePct,
-    riskPct: levels.riskPct,
-    reasons: reasons.slice(0, 6),
+    // Where the price sits in its 20-day range (100 = at or above the high).
+    // A position, not a probability: the rule has no score.
+    score: Math.round(position),
+    rule: '20-day breakout',
+    horizon: signal === 'SWING BUY' || signal === 'HOLD' ? 'Open-ended: exits on the ' + exitName : '',
+    sessionDate: sessionDate,
+    provisional: forming,
+    entry: roundPrice(entry),
+    entryLow: signal === 'SWING BUY' ? roundPrice(ltp * 0.9975) : null,
+    entryHigh: signal === 'SWING BUY' ? roundPrice(ltp * 1.0025) : null,
+    target: null,
+    target2: null,
+    stopLoss: stopLoss,
+    exitBelow: roundPrice(exitLow),
+    exitName: exitName,
+    triggerAbove: triggerAbove,
+    // Set when this SELL comes from the rule's stop (touched during the bar), not a close.
+    stopHit: signal === 'SWING SELL' && rule.stoppedLast ? roundPrice(rule.stopHit) : null,
+    since: since,
+    riskReward: null,
+    expectedMovePct: null,
+    riskPct: stopLoss && entry ? round2_((entry - stopLoss) / entry * 100) : null,
+    reasons: reasons,
     warnings: warnings,
-    breakdown: {
-      trend: Math.round(components.trend),
-      momentum: Math.round(components.momentum),
-      volume: Math.round(components.volume),
-      structure: Math.round(components.structure),
-      market: Math.round(components.market),
-      riskReward: Math.round(components.riskReward)
-    },
     dataQuality: {
-      feed: 'Yahoo Finance daily',
+      feed: 'Daily candles',
       live: false,
-      dailyBars: bars.length,
-      lastCandleAt: bars[bars.length - 1].t,
-      lastCandleTime: formatDateTimeIST_(bars[bars.length - 1].t),
+      dailyBars: n,
+      lastCandleAt: lastBar.t,
+      lastCandleTime: formatDateTimeIST_(lastBar.t),
       priceSource: 'Daily OHLCV'
     },
     indicators: {
-      rsi: round2_(r),
-      ema20: round2_(e20),
-      ema50: round2_(e50),
-      ema200: round2_(e200),
       atr: round2_(a),
-      relVol: round2_(rv),
-      roc20: round2_(roc20),
       high20: round2_(high20),
-      low20: round2_(low20)
+      low20: round2_(low20),
+      exitLow: round2_(exitLow)
     }
   };
 }
 
-function computeSwingLevels_(entry, atrValue, bars) {
-  const recentLow = lowest(lows(bars.slice(-20)), 20);
-  const atrStop = entry - atrValue * 2;
-  const structStop = recentLow != null ? recentLow - atrValue * 0.2 : atrStop;
-  let stop = Math.max(atrStop, structStop);
-
-  stop = Math.min(stop, entry * 0.985);
-  stop = Math.max(stop, entry * 0.92);
-  if (stop >= entry) stop = entry * 0.96;
-
-  const risk = Math.abs(entry - stop);
-  let target = entry + risk * 2.5;
-  const target2 = entry + risk * 3.5;
-  const high55 = highestBeforeLast_(highs(bars), 55);
-
-  if (high55 != null && high55 > entry * 1.01 && high55 < target) {
-    target = high55;
+/** Is the market in session? Read once a minute per execution, not per symbol. */
+var swingSessionMemo_ = null;
+function swingSessionOpen_() {
+  const minute = istYmd_(new Date()) + ' ' + nowMinutesIST();
+  if (!swingSessionMemo_ || swingSessionMemo_.minute !== minute) {
+    let open = false;
+    try {
+      const st = marketStatus();
+      open = st.state === 'OPEN' || st.state === 'LATE';
+    } catch (e) { open = false; }
+    swingSessionMemo_ = { minute: minute, open: open };
   }
-
-  const reward = Math.abs(target - entry);
-  const rr = risk > 0 ? reward / risk : null;
-  return {
-    entry: roundPrice(entry),
-    entryLow: roundPrice(entry * 0.9975),
-    entryHigh: roundPrice(entry * 1.0025),
-    target: roundPrice(target),
-    target2: roundPrice(target2),
-    stopLoss: roundPrice(stop),
-    riskReward: rr != null ? round2_(rr) : null,
-    expectedMovePct: round2_(reward / entry * 100),
-    riskPct: round2_(risk / entry * 100),
-    rewardAtr: atrValue > 0 ? reward / atrValue : null
-  };
+  return swingSessionMemo_.open;
 }
 
-function scoreSwingRiskReward_(rr) {
-  if (rr == null) return 0;
-  if (rr >= 3.0) return 10;
-  if (rr >= 2.5) return 8;
-  if (rr >= 2.0) return 6;
-  if (rr >= 1.8) return 4;
-  return 0;
+/**
+ * Replays the rule bar by bar, the way the backtest does: decide on each
+ * close, act at the next open, with the stop resting from the fill. Returns
+ * the position going into the last bar's close (null when flat), and whether
+ * the last bar hit the stop. Positions opened before the window are unknown.
+ */
+function swingRulePosition_(bars, atrAt) {
+  const R = CONFIG.SWING_RULE;
+  const n = bars.length;
+  const warm = Math.max(R.ENTRY_N, R.EXIT_N);
+  let pos = null, pendEntry = null, pendExit = false, stoppedLast = false, stopHit = null;
+  for (let i = 0; i < n; i++) {
+    const b = bars[i];
+    if (pos && pendExit) pos = null;
+    pendExit = false;
+    if (pendEntry && !pos) pos = { t: b.t, entry: b.o, stop: b.o - R.STOP_ATR * pendEntry.atr };
+    pendEntry = null;
+    if (pos && b.l <= pos.stop) {
+      if (i === n - 1) { stoppedLast = true; stopHit = Math.min(pos.stop, b.o); }   // a gap down fills at the open
+      pos = null;
+    }
+    if (i === n - 1 || i < warm) continue;
+    let hh = -Infinity, ll = Infinity;
+    for (let k = i - R.ENTRY_N; k < i; k++) hh = Math.max(hh, bars[k].h);
+    for (let k = i - R.EXIT_N; k < i; k++) ll = Math.min(ll, bars[k].l);
+    if (pos && b.c < ll) pendExit = true;
+    else if (!pos && b.c > hh) {
+      const a = atrAt(i);
+      if (a) pendEntry = { atr: a };
+    }
+  }
+  return { pos: pos, stoppedLast: stoppedLast, stopHit: stopHit };
 }
 
-function estimateSwingHorizon_(rewardAtr) {
-  const days = Math.max(5, Math.min(20, Math.round((rewardAtr || 3) * 3)));
-  return days + '-' + Math.min(30, days + 5) + ' trading days';
-}
 
 // =====================================================================
 // Scoring components
@@ -1045,11 +1002,6 @@ function round4_(n) {
 
 function formatDateTimeIST_(date) {
   return Utilities.formatDate(date, 'Asia/Kolkata', 'dd MMM HH:mm');
-}
-
-function seriesSlopeUp_(series, back) {
-  if (!series || series.length <= back) return false;
-  return last(series) > series[series.length - 1 - back];
 }
 
 function highestBeforeLast_(values, period) {

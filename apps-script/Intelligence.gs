@@ -213,7 +213,10 @@ function pickIntelligenceSymbols_(intradayResults, swingResults) {
                      r.signal.indexOf('SELL') !== -1)) add(r.symbol);
   });
   (swingResults || []).forEach(function (r) {
-    if (r.signal === 'SWING BUY' || r.signal === 'WATCH') add(r.symbol);
+    if (r.signal === 'SWING BUY' || r.signal === 'SWING SELL') add(r.symbol);
+  });
+  (swingResults || []).forEach(function (r) {
+    if (r.signal === 'HOLD' || r.signal === 'WATCH') add(r.symbol);
   });
   (intradayResults || []).forEach(function (r) { add(r.symbol); });
   (swingResults || []).forEach(function (r) { add(r.symbol); });

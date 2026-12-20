@@ -222,6 +222,7 @@ G.fsQueryGroup_ = (collectionId, field, op, value) => [...db.keys()].filter(p =>
 }).map(docOut);
 G.fsQuery_ = (coll, field, value) => G.fsList_(coll).filter(d => d.data[field] === value);
 G.fsCommit_ = writes => writes.forEach(w => (w.del ? G.fsDelete_(w.del) : G.fsSet_(w.set, w.data, { merge: w.merge })));
+G.fsCreateMany_ = docs => docs.filter(d => !db.has(d.path)).map(d => G.fsSet_(d.path, d.data)).length;
 const userDocs = (uid, coll) => G.fsList_('users/' + uid + '/' + coll).map(d => d.data);
 
 // ---------------- Market stubs (prices are set per feed) ----------------
@@ -239,6 +240,14 @@ G.fetchIntradayBatch = symbols => {
 };
 let market = { state: 'OPEN', label: 'Live' };
 G.marketStatus = () => Object.assign({ minutes: 600 }, market);
+let clockMin = 600;   // IST minutes since midnight, for the code that schedules by time of day
+G.nowMinutesIST = () => clockMin;
+const dailyQuotes = {};
+G.fetchDailyBatch = symbols => {
+  const out = {};
+  symbols.forEach(s => { out[s] = dailyQuotes[s] || { symbol: s, ok: false, error: 'no daily data', bars: [] }; });
+  return out;
+};
 const scans = [];
 G.runScan = (persist, opts) => {
   scans.push({ feed: feedOf(), symbols: opts.stocks.map(s => s.symbol) });
@@ -627,8 +636,8 @@ sessionEmail = OWNER; sheetOwner = OWNER; forgetOwner();
   delete store.UPSTOX_TOKEN_REJECTED;
 }
 
-assert.ok(Object.keys(cacheStore).some(k => /^sym_v1_cfg_[A-Z_]+_/.test(k)), 'admin scans are cached per feed in use');
-assert.ok(!Object.keys(cacheStore).some(k => /^sym_v1_cfg_[A-Z0-9&-]+$/.test(k) && !/^sym_v1_cfg_(UPSTOX|NSE_PUBLIC|YAHOO|DHAN|KITE)_/.test(k)), 'no feed-less admin cache keys');
+assert.ok(Object.keys(cacheStore).some(k => /^sym_v3_cfg_[A-Z_]+_/.test(k)), 'admin scans are cached per feed in use');
+assert.ok(!Object.keys(cacheStore).some(k => /^sym_v3_cfg_[A-Z0-9&-]+$/.test(k) && !/^sym_v3_cfg_(UPSTOX|NSE_PUBLIC|YAHOO|DHAN|KITE)_/.test(k)), 'no feed-less admin cache keys');
 
 // ---------------- india-trading-skills ports (Skills.gs) ----------------
 {
@@ -787,6 +796,245 @@ assert.ok(!Object.keys(cacheStore).some(k => /^sym_v1_cfg_[A-Z0-9&-]+$/.test(k) 
   assert.strictEqual(dash.calendar.ok, true);
   delete cacheStore.regime_v1;
   forgetHolidays();
+}
+
+// ---------------- Swing rule (Scanner.gs: buy the 20-day high, sell the 3-month low) ----------------
+{
+  const day = i => new Date(Date.UTC(2026, 6, 1, 3, 45) + i * 86400000);   // 09:15 IST
+  // 100 quiet days; the older half dipped to 95, so the 3-month (63-session) low is 95 and the 20-day low 99.
+  const flat = n => Array.from({ length: n }, (_, i) => ({ t: day(i), o: 100, h: 101, l: i < 50 ? 95 : 99, c: 100, v: 1e6 }));
+  const run = b => G.analyseSwingSymbol('TEST', 'Test', { bars: b }, null);
+  G.swingSessionMemo_ = null; market = { state: 'CLOSED', label: 'Closed' };
+  assert.strictEqual(run(flat(80)), null, 'too little history to replay the rule');
+  const bars = flat(100);
+  bars.push({ t: day(100), o: 100.5, h: 103, l: 100.4, c: 102.5, v: 2e6 });
+  let s = run(bars);
+  assert.strictEqual(s.signal, 'SWING BUY', 'close above the 20-day high');
+  assert.strictEqual(s.indicators.high20, 101);
+  assert.strictEqual(s.indicators.low20, 99);
+  assert.strictEqual(s.indicators.exitLow, 95);
+  assert.strictEqual(s.exitBelow, 95, 'the exit is the 3-month low');
+  assert.strictEqual(s.exitName, '3-month low');
+  assert.match(s.reasons[1], /sell on a close below the 3-month low/);
+  assert.strictEqual(s.target, null, 'the rule has no target');
+  assert.ok(Math.abs(s.stopLoss - (102.5 - 2 * s.indicators.atr)) < 0.02, '2 x ATR stop (both rounded to the paisa)');
+  assert.strictEqual(s.provisional, false);
+  assert.strictEqual(s.score, 100, 'at the top of its 20-day range');
+  bars.push({ t: day(101), o: 102.6, h: 103.5, l: 101.8, c: 103, v: 1e6 });
+  s = run(bars);
+  assert.strictEqual(s.signal, 'HOLD', 'the rule bought at the open and is holding');
+  assert.strictEqual(s.since.entry, 102.6);
+  assert.ok(s.stopLoss > 98 && s.stopLoss < 98.8, 'stop 2 x ATR under the fill');
+  const dip = bars.concat([{ t: day(102), o: 101, h: 101, l: 98.8, c: 98.9, v: 1e6 }]);
+  s = run(dip);
+  assert.strictEqual(s.signal, 'HOLD', 'a close under the 20-day low but above the 3-month low keeps the position');
+  assert.match(s.reasons[0], /holding while it closes above the 3-month low/);
+  // A long trend lifts the 3-month low above the first stop; a close under it sells.
+  const trend = bars.slice();
+  let p = 103;
+  for (let k = 0; k < 70; k++) { p += 0.5; trend.push({ t: day(102 + k), o: p - 0.2, h: p + 0.5, l: p - 0.5, c: p, v: 1e6 }); }
+  s = run(trend);
+  assert.strictEqual(s.signal, 'HOLD', 'still in the trend');
+  const exitLow = s.exitBelow;
+  assert.strictEqual(exitLow, 106, 'the 3-month low rose with the trend (from 95)');
+  assert.ok(exitLow > s.stopLoss, 'now above the first stop');
+  trend.push({ t: day(172), o: p - 1, h: p - 1, l: exitLow - 1, c: exitLow - 0.5, v: 2e6 });
+  s = run(trend);
+  assert.strictEqual(s.signal, 'SWING SELL', 'a close below the 3-month low');
+  assert.match(s.reasons[0], /Closed below the 3-month low .*sell if you hold it/);
+  assert.strictEqual(s.stopHit, null, 'not the stop');
+  const broke = flat(100).concat([{ t: day(100), o: 96, h: 96, l: 94, c: 94.5, v: 1e6 }]);
+  assert.strictEqual(run(broke).signal, 'SWING SELL', 'flat but closed below the 3-month low: sell if you hold it');
+  const near = flat(100).concat([{ t: day(100), o: 100, h: 100.6, l: 99.5, c: 100.5, v: 1e6 }]);
+  s = run(near);
+  assert.strictEqual(s.signal, 'WATCH');
+  assert.strictEqual(s.triggerAbove, 101);
+  const wide = flat(100).map((b, i) => Object.assign({}, b, { h: i % 2 ? 110 : 101, l: i % 2 ? 90 : 99 }));
+  wide.push({ t: day(100), o: 95, h: 96, l: 94, c: 95, v: 1e6 });
+  assert.strictEqual(run(wide).signal, 'AVOID');
+  // During the session the last daily bar is still forming: provisional.
+  G.swingSessionMemo_ = null; market = { state: 'OPEN', label: 'Live' };
+  const live = flat(100).concat([{ t: new Date(), o: 100.5, h: 103, l: 100.4, c: 102.5, v: 2e6 }]);
+  s = run(live);
+  assert.strictEqual(s.signal, 'SWING BUY');
+  assert.strictEqual(s.provisional, true);
+  assert.ok(s.warnings.some(w => /Not final until the 15:30 close/.test(w)));
+  assert.match(s.reasons[0], /^Trading above/);
+  // A SELL from the rule's stop, touched during the bar while the close stays above both lows.
+  G.swingSessionMemo_ = null; market = { state: 'CLOSED', label: 'Closed' };
+  const held = bars.slice(0, 102);
+  const stop = run(held).stopLoss;
+  held.push({ t: day(102), o: 101, h: 101.5, l: stop - 0.2, c: 100, v: 1e6 });
+  s = run(held);
+  assert.strictEqual(s.signal, 'SWING SELL', 'the stop was hit');
+  assert.strictEqual(s.stopHit, stop);
+  assert.match(s.reasons[0], /^Hit the rule's 2 x ATR stop on .* at .*sell if you still hold it/);
+  assert.ok(!/today/.test(s.reasons[0]), 'a closed bar is not "today"');
+  // Intraday scoring still reads only the last ~6 months of daily bars.
+  const year = { ok: true, bars: flat(250) };
+  assert.strictEqual(G.intradayDaily_(year).bars.length, G.CONFIG.INTRADAY_DAILY_BARS);
+  assert.strictEqual(year.bars.length, 250, 'the swing rule keeps the whole year');
+  // The track record confirms a stop call by the bar's low, a close call by the close.
+  const ymd = i => G.istYmd_(day(i));
+  const series = { ok: true, bars: Array.from({ length: 13 }, (_, i) => ({ t: day(80 + i).getTime(), o: 100, h: 101, l: i ? 99 : stop - 0.2, c: 100 })) };
+  const later = ymd(100);
+  const viaStop = G.scoreSwingCall_({ label: 'SWING SELL', trigger: 'STOP', level: stop, date: ymd(80), status: 'PENDING' }, series, later);
+  assert.strictEqual(viaStop.status, 'CLOSED', 'stop touched: the sell counts');
+  assert.strictEqual(viaStop.exitReason, 'TEN_SESSIONS');
+  const viaClose = G.scoreSwingCall_({ label: 'SWING SELL', trigger: 'CLOSE', level: 99, date: ymd(80), status: 'PENDING' }, series, later);
+  assert.strictEqual(viaClose.status, 'UNCONFIRMED', 'closed above the level: does not count');
+}
+
+// ---------------- Live track record (SignalLog.gs) ----------------
+{
+  const today = G.istYmd_(new Date());
+  const ymd = today.replace(/-/g, '');
+  const clearLog = () => [...db.keys()].filter(p => /^signal(Log|Stats)\//.test(p)).forEach(p => db.delete(p));
+  const clearSeen = () => Object.keys(cacheStore).filter(k => k.indexOf('siglog_') === 0 || k === 'sigstats_v1').forEach(k => delete cacheStore[k]);
+  clearLog(); clearSeen();
+
+  // Recording: intraday calls only while live, the first sighting wins; swing calls by their bar date.
+  const intra = [{ symbol: 'TCS', signal: 'BUY', ltp: 3000, stopLoss: 2980, target: 3040, score: 70 },
+    { symbol: 'INFY', signal: 'STRONG SELL', ltp: 1500, stopLoss: 1510, target: 1480, score: 80 },
+    { symbol: 'WIPRO', signal: 'WAIT', ltp: 300, stopLoss: 295, target: 310, score: 50 }];
+  const swingCalls = [{ symbol: 'SBIN', signal: 'SWING BUY', ltp: 800, sessionDate: '2026-12-18', indicators: { high20: 790, low20: 740, atr: 12 } },
+    { symbol: 'ITC', signal: 'HOLD', ltp: 400, sessionDate: '2026-12-18', indicators: { high20: 410, low20: 380, atr: 6 } },
+    { symbol: 'HDFCBANK', signal: 'SWING SELL', ltp: 700, sessionDate: '2026-12-18', indicators: { high20: 760, low20: 720, exitLow: 705, atr: 10 } }];
+  assert.strictEqual(G.recordSignals_(intra, swingCalls, false), 2, 'market closed: only the swing buy and sell are logged');
+  assert.strictEqual(G.recordSignals_(intra, swingCalls, true), 2, 'live: the two intraday calls; the swing call is already in');
+  assert.strictEqual(G.recordSignals_(intra, swingCalls, true), 0, 'seen before: no writes');
+  assert.strictEqual(G.fsGet_('signalLog/I_' + ymd + '_TCS_L').data.status, 'OPEN');
+  assert.strictEqual(G.fsGet_('signalLog/I_' + ymd + '_INFY_S').data.side, 'SHORT');
+  assert.strictEqual(G.fsGet_('signalLog/S_20261218_SBIN_B').data.level, 790);
+  assert.strictEqual(G.fsGet_('signalLog/S_20261218_HDFCBANK_X').data.level, 705, 'a sell is judged against the 3-month low');
+  assert.strictEqual(G.fsGet_('signalLog/S_20261218_HDFCBANK_X').data.trigger, 'CLOSE');
+  assert.ok(!G.fsGet_('signalLog/I_' + ymd + '_WIPRO_L'), 'WAIT is not a call');
+  clearSeen();
+  G.recordSignals_([Object.assign({}, intra[0], { ltp: 3010 })], [], true);
+  assert.strictEqual(G.fsGet_('signalLog/I_' + ymd + '_TCS_L').data.price, 3000, 'a later sighting never overwrites the first');
+  clearLog(); clearSeen();
+
+  // Scoring intraday calls from 5-minute bars (a past session, so any phase scores it).
+  const d = '2026-12-17';
+  const t = (hh, mm, date) => new Date((date || d) + 'T' + pad(hh) + ':' + pad(mm) + ':00+05:30');
+  const bar = (hh, mm, o, h, l, c, date) => ({ t: t(hh, mm, date), o, h, l, c, v: 1000 });
+  const call = (id, data) => G.fsSet_('signalLog/' + id, Object.assign({ kind: 'INTRADAY', date: d, status: 'OPEN' }, data));
+  call('I_20261217_TCS_L', { symbol: 'TCS', label: 'BUY', side: 'LONG', at: t(10, 2), price: 3000, stop: 2980, target: 3040 });
+  call('I_20261217_INFY_S', { symbol: 'INFY', label: 'SELL', side: 'SHORT', at: t(11, 0), price: 1500, stop: 1510, target: 1480 });
+  call('I_20261217_WIPRO_L', { symbol: 'WIPRO', label: 'BUY', side: 'LONG', at: t(14, 0), price: 300, stop: 297, target: 306 });
+  call('I_' + ymd + '_LT_L', { symbol: 'LT', label: 'STRONG BUY', side: 'LONG', date: today, at: t(10, 0, today), price: 3500, stop: 3480, target: 3540 });
+  quote('TCS', 3044, [bar(10, 0, 2995, 3001, 2994, 3000), bar(10, 5, 3001, 3010, 2999, 3008), bar(10, 10, 3008, 3045, 3005, 3044)]);
+  quote('INFY', 1511, [bar(11, 0, 1500, 1501, 1499, 1499), bar(11, 5, 1499, 1512, 1498, 1511)]);
+  quote('WIPRO', 300.7, [bar(14, 5, 300, 301, 299.5, 300.5), bar(15, 10, 300.5, 301, 300, 300.8), bar(15, 15, 300.9, 301, 300.5, 300.7)]);
+  quote('LT', 3520, [bar(10, 5, 3501, 3510, 3499, 3505, today), bar(15, 15, 3520, 3521, 3519, 3520, today)]);
+
+  // Swing calls from daily bars (150 weekdays from 25 May 2026, all before today); the calls are on day K.
+  const K = 70;
+  const days = [];
+  for (let x = new Date(Date.UTC(2026, 4, 25)); days.length < 150; x = new Date(x.getTime() + 86400000)) {
+    if (x.getUTCDay() % 6) days.push(x.toISOString().slice(0, 10));
+  }
+  const dbar = (i, o, h, l, c) => ({ t: new Date(days[i] + 'T09:15:00+05:30'), o, h, l, c, v: 1e6 });
+  const series = edit => ({ ok: true, bars: days.map((x, i) => edit(i) || dbar(i, 100, 101, 99, 100)) });
+  // SBIN: a breakout, then a steady 70-session rise (with one dip under its 20-day low that must not sell),
+  // then a close under the 3-month low, which by then sits far above the first stop.
+  const up = i => 103 + 0.5 * (i - K);
+  dailyQuotes.SBIN = series(i => i === K ? dbar(i, 100.5, 103, 100.4, 102.5)
+    : i === K + 1 ? dbar(i, 102.6, 104, 102.1, 103.5)
+    : i === K + 40 ? dbar(i, up(i) - 0.2, up(i), 110.5, 111)
+    : i > K + 1 && i <= K + 70 ? dbar(i, up(i) - 0.2, up(i) + 0.5, up(i) - 0.5, up(i))
+    : i === K + 71 ? dbar(i, 137, 137, 105.5, 106) : i === K + 72 ? dbar(i, 105.8, 106, 105, 105.5) : null);
+  dailyQuotes.ITC = series(i => i === K ? dbar(i, 100.5, 103, 100.4, 102.5) : null);
+  dailyQuotes.HDFCBANK = series(i => i === K ? dbar(i, 99.5, 99.6, 96.5, 97) : i === K + 1 ? dbar(i, 96.8, 97, 95, 95.5)
+    : i > K + 1 ? dbar(i, 95, 96, 94, 94 - (i - K - 1) * 0.1) : null);
+  const swing = (id, data) => G.fsSet_('signalLog/' + id, Object.assign({ kind: 'SWING', side: 'LONG', date: days[K], status: 'PENDING', atr: 2 }, data));
+  swing('S_SBIN_B', { symbol: 'SBIN', label: 'SWING BUY', level: 101, price: 102.5 });
+  swing('S_ITC_B', { symbol: 'ITC', label: 'SWING BUY', level: 105, price: 102.5 });
+  swing('S_HDFCBANK_X', { symbol: 'HDFCBANK', label: 'SWING SELL', level: 99, price: 97 });
+
+  delete store.SIGLOG_PHASE; delete store.SIGLOG_SWING_DAY;
+  clockMin = 600;
+  let res = G.updateSignalLog_();
+  assert.strictEqual(res.closed, 6, JSON.stringify(res));
+  const doc = id => G.fsGet_('signalLog/' + id).data;
+  assert.deepStrictEqual([doc('I_20261217_TCS_L').exitReason, doc('I_20261217_TCS_L').fill, doc('I_20261217_TCS_L').r], ['TARGET', 3002.5, 1.6],
+    'fill at the next bar open + 5 bps; target hit');
+  assert.deepStrictEqual([doc('I_20261217_INFY_S').exitReason, doc('I_20261217_INFY_S').r], ['STOP', -1.06], 'short stopped in the fill bar');
+  assert.deepStrictEqual([doc('I_20261217_WIPRO_L').exitReason, doc('I_20261217_WIPRO_L').exit], ['SQUARE_OFF', 300.75], 'out at the 15:15 open');
+  assert.strictEqual(doc('I_' + ymd + '_LT_L').status, 'OPEN', "today's call waits for 15:20");
+  assert.deepStrictEqual([doc('S_SBIN_B').status, doc('S_SBIN_B').exitReason, doc('S_SBIN_B').entryDate, doc('S_SBIN_B').sessions, doc('S_SBIN_B').r],
+    ['CLOSED', 'TRAIL', days[K + 1], 72, 0.77], 'confirmed, next-open fill, held through the dip, out at the open after a close below the 3-month low');
+  assert.strictEqual(doc('S_ITC_B').status, 'UNCONFIRMED', 'did not close above the level');
+  assert.strictEqual(doc('S_HDFCBANK_X').status, 'CLOSED');
+  assert.strictEqual(doc('S_HDFCBANK_X').exitReason, 'TEN_SESSIONS');
+  assert.ok(doc('S_HDFCBANK_X').movePct < 0, 'price lower 10 sessions after the sell call');
+  assert.ok(G.updateSignalLog_().skipped, 'at most once per phase');
+  clockMin = 15 * 60 + 25;
+  res = G.updateSignalLog_();
+  assert.strictEqual(doc('I_' + ymd + '_LT_L').exitReason, 'SQUARE_OFF', 'after 15:20 today\'s calls are scored too');
+
+  // What the app reads.
+  let rec = post(ALICE, { action: 'signalRecord' });
+  assert.ok(rec.ok);
+  assert.strictEqual(rec.recent.length, 7);
+  assert.strictEqual(rec.since, d < days[K] ? d : days[K], 'since the earliest scored call');
+  assert.strictEqual(rec.recent[0].d, today, 'newest first');
+  assert.ok(rec.recent.some(c => c.k === 'S' && c.st === 'UNCONFIRMED'));
+  const tcs = rec.recent.find(c => c.s === 'TCS');
+  assert.deepStrictEqual([tcs.k, tcs.sd, tcs.f, tcs.x, tcs.w], ['I', 'LONG', 3002.5, 3038.48, 'TARGET']);
+  assert.ok(cacheStore.sigstats_v1, 'cached for the next user');
+  clearLog(); clearSeen();
+  clockMin = 600;
+
+  // Swing trades may skip the target; intraday trades may not.
+  r = post(ALICE, { action: 'addTrade', symbol: 'TCS', type: 'INTRADAY', side: 'BUY', entry: 3000, qty: 1, target: '', stopLoss: 2980 });
+  assert.match(r.error, /Enter a target price/);
+  quote('SBIN', 800, [{ t: new Date(Date.now() + 1000), o: 799, h: 801, l: 798, c: 800 }], 'State Bank of India');
+  r = post(ALICE, { action: 'addTrade', symbol: 'SBIN', type: 'SWING', side: 'BUY', entry: 800, qty: 5, target: '', stopLoss: 776, atr: 12 });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.trade.target, null);
+  const sbinId = r.trade.id;
+
+  // Near the close, a swing buy under its 3-month low gets one exit alert.
+  const exitBars = Array.from({ length: 70 }, (_, i) => ({ t: new Date(Date.now() - (70 - i) * 86400000), o: 800, h: 805, l: 795, c: 800 }));
+  exitBars.push({ t: new Date(), o: 796, h: 797, l: 785, c: 790 });
+  dailyQuotes.SBIN = { ok: true, bars: exitBars };
+  quote('SBIN', 790, [{ t: new Date(Date.now() + 2000), o: 796, h: 797, l: 785, c: 790 }], 'State Bank of India');
+  G.swingSessionMemo_ = null; market = { state: 'LATE', label: 'Open' };
+  clockMin = 15 * 60 + 22;
+  delete store.SWING_EXIT_DAY;
+  mails.length = 0;
+  G.myTradesScheduled();
+  // Every holder of an open SBIN swing buy is told (the admin's migrated test trades too); check Alice's.
+  const exitMails = () => mails.filter(m => m.to === 'alice@example.com' && /Swing exit: SBIN/.test(m.subject));
+  assert.strictEqual(exitMails().length, 1, 'one exit alert');
+  assert.match(exitMails()[0].body || exitMails()[0].htmlBody || '', /3-month low ₹795\.00/);
+  r = post(ALICE, { action: 'listTrades' });
+  assert.ok(r.trades.find(x => x.id === sbinId).exitSignalAt, 'shown on the trade');
+  assert.strictEqual(r.trades.find(x => x.id === sbinId).ltp, 790, 'the price check still ran');
+  delete store.SWING_EXIT_DAY;
+  G.myTradesScheduled();
+  assert.strictEqual(exitMails().length, 1, 'never repeated for the same trade');
+  post(ALICE, { action: 'deleteTrade', id: sbinId });
+  G.swingSessionMemo_ = null; market = { state: 'OPEN', label: 'Live' };
+  clockMin = 600;
+  delete dailyQuotes.SBIN;
+
+  // Renamed NSE symbols move over in watchlists.
+  const hadEternal = G.fsGet_('users/uAlice/stocks/ETERNAL');
+  G.fsDelete_('users/uAlice/stocks/ETERNAL');
+  G.fsSet_('users/uAlice/stocks/ZOMATO', { symbol: 'ZOMATO', name: 'Zomato', enabled: true, position: 77 });
+  r = post(ALICE, { action: 'listStocks' });
+  assert.ok(r.stocks.some(x => x.symbol === 'ETERNAL' && x.enabled), 'ZOMATO is now ETERNAL');
+  assert.ok(!r.stocks.some(x => x.symbol === 'ZOMATO'));
+  assert.strictEqual(G.fsGet_('users/uAlice/stocks/ETERNAL').data.position, 77, 'keeps its place in the list');
+  G.fsSet_('users/uAlice/stocks/ETERNAL', { enabled: false }, { merge: true });
+  G.fsSet_('users/uAlice/stocks/ZOMATO', { symbol: 'ZOMATO', name: 'Zomato', enabled: true, position: 78 });
+  r = post(ALICE, { action: 'listStocks' });
+  assert.ok(r.stocks.some(x => x.symbol === 'ETERNAL' && x.enabled) && !r.stocks.some(x => x.symbol === 'ZOMATO'),
+    'both listed: the old one goes, and the new one is switched on');
+  assert.strictEqual(G.renamedSymbol_('ZOMATO'), 'ETERNAL');
+  if (hadEternal) G.fsSet_('users/uAlice/stocks/ETERNAL', hadEternal.data); else G.fsDelete_('users/uAlice/stocks/ETERNAL');
 }
 
 // ---------------- Web app gate ----------------

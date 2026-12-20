@@ -219,10 +219,7 @@ function buildDashboardPayload_(forceRefresh) {
     const results = scan.results.filter(function (r) {
       return r.score >= minScore;
     });
-    const swingMinScore = Number(setting('SWING_MIN_SCORE', 0));
-    const swingResults = (scan.swingResults || []).filter(function (r) {
-      return r.score >= swingMinScore;
-    });
+    const swingResults = scan.swingResults || [];
     const intelligenceMode = dashboardIntelligenceMode_();
     const intelligence = buildDashboardIntelligence_(results, swingResults,
       { cacheOnly: intelligenceMode !== 'LIVE', mode: intelligenceMode });
@@ -261,6 +258,10 @@ function buildDashboardPayload_(forceRefresh) {
           return r.signal === 'AVOID'; }).length,
         swingBuys: swingResults.filter(function (r) {
           return r.signal === 'SWING BUY'; }).length,
+        swingSells: swingResults.filter(function (r) {
+          return r.signal === 'SWING SELL'; }).length,
+        swingHolds: swingResults.filter(function (r) {
+          return r.signal === 'HOLD'; }).length,
         swingWatch: swingResults.filter(function (r) {
           return r.signal === 'WATCH'; }).length
       },
@@ -485,12 +486,9 @@ function api_refreshCompanyIntelligence() {
     if (!scan.ok) return { ok: false, error: scan.error };
 
     const minScore = Number(setting('DASHBOARD_MIN_SCORE', 0));
-    const swingMinScore = Number(setting('SWING_MIN_SCORE', 0));
     dashboard = {
       results: scan.results.filter(function (r) { return r.score >= minScore; }),
-      swingResults: (scan.swingResults || []).filter(function (r) {
-        return r.score >= swingMinScore;
-      })
+      swingResults: scan.swingResults || []
     };
   }
 

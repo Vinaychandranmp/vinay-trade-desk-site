@@ -25,7 +25,10 @@
 var BACKTEST = {
   MIN_BARS_BEFORE_SIGNAL: 60,  // warm-up so EMA50/ATR are meaningful
   MAX_HOLD_BARS: 40,
-  COST_PCT: 0.06,              // round-trip brokerage+STT+slippage, %
+  // Round trip, % of the position: intraday (MIS) charges at Rs 1 lakh with a
+  // Rs 20-an-order broker are about 0.08% (the Sep-Dec 2026 replay averaged
+  // Rs 82 a trade), plus 5 bps of slippage on each side.
+  COST_PCT: 0.18,
 
   // Evaluate every Nth bar rather than every bar. Apps Script gives us
   // 6 minutes total; scoring every 5-minute bar across 60 days of 10

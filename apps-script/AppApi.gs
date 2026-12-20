@@ -67,6 +67,7 @@ function runAppAction_(action, body, ctx) {
     case 'registerPush':    return api_registerPush_(ctx, body);
     case 'unregisterPush':  return api_unregisterPush_(ctx, body);
     case 'testAlert':       return api_testAlert_(ctx);
+    case 'signalRecord':    return api_signalRecord_();
     default:
       return { ok: false, code: 'BAD_REQUEST', error: 'Unknown action: ' + action };
   }
@@ -134,9 +135,47 @@ function adminDashboardLink_() {
 
 var STOCK_SYMBOL_PATTERN_ = /^[A-Z0-9&-]{1,20}$/;
 
+/** NSE symbols that changed: old -> [new, name]. Watchlists move over when read (userStocks_). */
+var RENAMED_SYMBOLS_ = {
+  TATAMOTORS: ['TMPV', 'Tata Motors Passenger Vehicles'],
+  LTIM:       ['LTM', 'LTM Limited'],
+  ZOMATO:     ['ETERNAL', 'Eternal']
+};
+
+function renamedSymbol_(symbol) {
+  const to = RENAMED_SYMBOLS_[symbol];
+  return to ? to[0] : symbol;
+}
+
+/** Moves watchlist entries off renamed symbols (keeping enabled and position). */
+function moveRenamedStocks_(uid, docs) {
+  const stale = docs.filter(function (d) { return RENAMED_SYMBOLS_[d.data.symbol || d.id]; });
+  if (!stale.length) return docs;
+  try {
+    const have = {};
+    docs.forEach(function (d) { have[d.data.symbol || d.id] = true; });
+    const writes = [];
+    stale.forEach(function (d) {
+      const to = RENAMED_SYMBOLS_[d.data.symbol || d.id];
+      writes.push({ del: d.path });
+      if (!have[to[0]]) {
+        writes.push({ set: stockPath_(uid, to[0]), data: Object.assign({}, d.data, { symbol: to[0], name: to[1] }) });
+        have[to[0]] = true;
+      } else if (d.data.enabled === true) {
+        writes.push({ set: stockPath_(uid, to[0]), data: { enabled: true }, merge: true });   // already listed: keep it switched on
+      }
+    });
+    fsCommit_(writes);
+    return fsList_('users/' + uid + '/stocks');
+  } catch (e) {
+    logLine('WARN', 'Renamed-symbol move failed for ' + uid + ': ' + e);
+    return docs;
+  }
+}
+
 /** The user's stocks in display order. */
 function userStocks_(uid) {
-  return fsList_('users/' + uid + '/stocks').map(function (d) {
+  return moveRenamedStocks_(uid, fsList_('users/' + uid + '/stocks')).map(function (d) {
     return {
       symbol: d.data.symbol || d.id,
       name: d.data.name || d.data.symbol || d.id,
@@ -183,7 +222,7 @@ function api_addStocks_(ctx, body) {
   const wantedSeen = {};
   input.forEach(function (item) {
     const raw = String((item && item.symbol) || '').trim();
-    const symbol = cleanSymbol_(raw);
+    const symbol = renamedSymbol_(cleanSymbol_(raw));
     if (!symbol) return;
     if (!STOCK_SYMBOL_PATTERN_.test(symbol)) {
       invalid.push({ symbol: raw, error: 'Not a valid NSE symbol' });

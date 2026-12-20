@@ -7,7 +7,7 @@
  *
  * Bump CACHE_VERSION when you want every installed copy to drop its cache. */
 
-var CACHE_VERSION = 'nxt-shell-v2';
+var CACHE_VERSION = 'nxt-shell-v3';
 var APP_SHELL = [
   './',
   'index.html',

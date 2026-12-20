@@ -139,6 +139,24 @@ function fsCommit_(writes) {
   }
 }
 
+/**
+ * Creates documents that do not exist yet; existing ones are left untouched
+ * (each write is independent, unlike fsCommit_). Returns how many were created.
+ *   [{ path: 'signalLog/x', data: {...} }]
+ */
+function fsCreateMany_(docs) {
+  let created = 0;
+  for (let i = 0; i < docs.length; i += 450) {
+    const res = fsRequest_('post', fsBase_() + ':batchWrite', {
+      writes: docs.slice(i, i + 450).map(function (d) {
+        return { update: { name: fsName_(d.path), fields: fsEncodeFields_(d.data) }, currentDocument: { exists: false } };
+      })
+    });
+    ((res && res.status) || []).forEach(function (st) { if (!st || !st.code) created++; });
+  }
+  return created;
+}
+
 // ---------------------------------------------------------------------
 // Encoding
 // ---------------------------------------------------------------------

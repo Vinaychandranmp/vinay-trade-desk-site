@@ -10,7 +10,7 @@
  */
 
 var USER_DASH_CACHE_ = 'udash_v1_';
-var SYMBOL_SCAN_CACHE_ = 'sym_v1_';
+var SYMBOL_SCAN_CACHE_ = 'sym_v3_'; // v3: swing rule sells on the 3-month low
 
 function api_dashboard_(ctx, body) {
   return buildUserDashboard_(ctx, !!(body && body.refresh));
@@ -63,7 +63,7 @@ function buildUserDashboard_(ctx, forceRefresh) {
       counts: { requested: 0, enabled: 0, limited: false, scored: 0, failed: 0, swingScored: 0 },
       warnings: [], errors: [], results: [], swingResults: [],
       intelligence: emptyDashboardIntelligence_('No stocks'),
-      summary: { buys: 0, sells: 0, waits: 0, avoids: 0, swingBuys: 0, swingWatch: 0 }
+      summary: { buys: 0, sells: 0, waits: 0, avoids: 0, swingBuys: 0, swingSells: 0, swingHolds: 0, swingWatch: 0 }
     });
   }
 
@@ -76,9 +76,9 @@ function buildUserDashboard_(ctx, forceRefresh) {
     base.providerNote = after.note;
   }
   const minScore = Number(setting('DASHBOARD_MIN_SCORE', 0));
-  const swingMinScore = Number(setting('SWING_MIN_SCORE', 0));
   const results = scan.results.filter(function (r) { return r.score >= minScore; });
-  const swingResults = scan.swingResults.filter(function (r) { return r.score >= swingMinScore; });
+  // Swing calls come from the 20-day breakout rule; its score is a range position, not a quality filter.
+  const swingResults = scan.swingResults;
   const intelligenceMode = dashboardIntelligenceMode_();
   const intelligence = buildDashboardIntelligence_(results, swingResults,
     { cacheOnly: true, mode: intelligenceMode });
@@ -111,6 +111,8 @@ function buildUserDashboard_(ctx, forceRefresh) {
       waits: results.filter(function (r) { return r.signal === 'WAIT'; }).length,
       avoids: results.filter(function (r) { return r.signal === 'AVOID'; }).length,
       swingBuys: swingResults.filter(function (r) { return r.signal === 'SWING BUY'; }).length,
+      swingSells: swingResults.filter(function (r) { return r.signal === 'SWING SELL'; }).length,
+      swingHolds: swingResults.filter(function (r) { return r.signal === 'HOLD'; }).length,
       swingWatch: swingResults.filter(function (r) { return r.signal === 'WATCH'; }).length
     }
   });
@@ -154,6 +156,8 @@ function scanSymbolsCached_(stocks, options) {
     const scan = runScan(false, { stocks: missing, market: market });
     if (scan.ok) {
       market = scan.market || market;
+      // The live track record (SignalLog.gs): each new BUY/SELL call is logged once.
+      recordSignals_(scan.results, scan.swingResults, !!options.live);
       const toPut = {};
       missing.forEach(function (s) {
         const entry = {

@@ -96,7 +96,7 @@
           <div><dt>Scanned</dt><dd id="scannedCount">-</dd></div>
           <div><dt>Buy setups</dt><dd id="buyCount">-</dd></div>
           <div><dt>Sell setups</dt><dd id="sellCount">-</dd></div>
-          <div><dt>Swing buys</dt><dd id="swingBuyCount">-</dd></div>
+          <div><dt>Swing buy / sell</dt><dd id="swingBuyCount">-</dd></div>
           <div><dt>News checks</dt><dd id="intelCount">-</dd></div>
         </dl>
         <div class="market-skills" id="marketSkills" hidden></div>
@@ -216,8 +216,8 @@
         <label class="field">Quantity
           <input name="qty" type="number" inputmode="numeric" step="1" min="1" required>
         </label>
-        <label class="field">Target (Rs)
-          <input name="target" type="number" inputmode="decimal" step="0.05" min="0" required>
+        <label class="field"><span>Target (Rs) <small>optional for swing</small></span>
+          <input name="target" type="number" inputmode="decimal" step="0.05" min="0">
         </label>
         <label class="field"><span>Stop loss (Rs) <small>optional</small></span>
           <input name="stopLoss" type="number" inputmode="decimal" step="0.05" min="0">

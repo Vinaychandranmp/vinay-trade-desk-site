@@ -94,7 +94,8 @@ apps-script/            Backend: Google Apps Script code (uploaded with clasp)
   Config.gs               CONFIG: risk, thresholds, market hours, providers
   DataProvider.gs         Market data: NSE public, Yahoo, Upstox, Dhan, Kite
   Indicators.gs           EMA, RSI, MACD, ATR, VWAP, Bollinger, ...
-  Scanner.gs              Scoring + risk engine (intraday and swing)
+  Scanner.gs              Intraday scoring + risk engine; the swing rule (20-day high in, 3-month low out)
+  SignalLog.gs            Live track record: logs every BUY / SELL call and scores it later
   TimingModel.gs          Entry / exit time windows, market status
   Intelligence.gs         Results (Screener.in), news, sentiment, announcements
   Backtest.gs             Backtester
@@ -131,6 +132,7 @@ tools/
   fetch-ipo-board.js      IPO data relay: copies NSE's IPO data to one JSON file
   build-ipo-model.js      Rebuilds IpoModel.gs from past IPOs (NSE + Yahoo)
   ipo-history.csv         The per-IPO data behind IpoModel.gs
+  backtest/               Replays the real scanner on history and scores it with backtest-lab
 .github/workflows/
   ipo-data.yml            Runs the IPO relay every 15 min on weekdays (GitHub Actions)
 firebase.json           Firebase Hosting (two sites) + Firestore rules/indexes
@@ -209,7 +211,11 @@ own edits.
 | Intraday score (the seven components) | `apps-script/Scanner.gs` | `scoreDirection`, `scoreRiskReward` |
 | BUY / SELL / WAIT / AVOID decision | `Scanner.gs` + `Config.gs` | `decideSignal`, `CONFIG.THRESHOLDS` |
 | Entry range, stop loss, target, quantity | `Scanner.gs` + `Config.gs` | `computeLevels`, `CONFIG.RISK` |
-| Swing setups | `apps-script/Scanner.gs` | `analyseSwingSymbol`, `computeSwingLevels_` |
+| Swing rule (BUY / SELL / HOLD / WATCH; entry and exit windows) | `Scanner.gs` + `Config.gs` | `analyseSwingSymbol`, `swingRulePosition_`, `CONFIG.SWING_RULE` |
+| How much daily history is loaded (swing needs a year) | `Config.gs` + `DataProvider.gs` | `CONFIG.DAILY_RANGE`, `INTRADAY_DAILY_BARS`, `DAILY_CACHE_KEY_` |
+| Live track record of every BUY / SELL call | `apps-script/SignalLog.gs` | `recordSignals_`, `updateSignalLog_`, `scoreIntradayCall_`, `scoreSwingCall_` |
+| Swing exit alert (close under the 3-month low) | `SignalLog.gs` + `MyTrades.gs` | `checkSwingExits_`, `swingExitsDue_` |
+| Renamed NSE symbols (ZOMATO → ETERNAL, …) | `apps-script/AppApi.gs` | `RENAMED_SYMBOLS_`, `moveRenamedStocks_` |
 | Entry / exit time windows | `apps-script/TimingModel.gs` | `pickEntryWindow`, `computeExitWindow` |
 | Market hours, no-new-entry time, square-off | `apps-script/Config.gs` | `CONFIG.MARKET` |
 | Price data source / adding a broker | `apps-script/DataProvider.gs` | `fetchIntradayBatch`, `*Provider_` objects |
@@ -242,6 +248,7 @@ own edits.
 | Sheet menu | `apps-script/Setup.gs` | `onOpen` |
 | Sign-in screen, account menu | `website/index.html`, `website/app.js` | `initAuth`, `setAuthMode`, `openAccountDialog` |
 | App screens: signal cards | `website/app.js` | `renderSignalCard`, `renderSwingCard` |
+| App screens: track-record panel | `website/app.js` | `renderTrackRecord`, `BACKTEST_NOTE` |
 | App screens: My trades | `website/app.js` | `renderTrades`, `renderTradeCard`, `openTradeDialog` |
 | App screens: Stocks | `website/app.js` | `renderStocks`, `parseStockList`, `addStocks` |
 | Install button, offline, push sign-up | `website/app.js`, `website/sw.js` | `registerServiceWorker`, `enablePush` |
@@ -474,7 +481,9 @@ Signed-in users get these private tabs on top of the scanner:
 - **My trades** — tap **I bought this** on any signal (or **Add trade**) to
   record a real position: intraday or swing, bought or short sold, entry,
   quantity, target and stop loss. Cards show live P&L and how far the price is
-  between stop and target. Close a trade with the actual exit price.
+  between stop and target. Close a trade with the actual exit price. A swing
+  trade may leave the target empty: the swing rule has none and exits on a
+  close under the 3-month low.
 - **Account** (the round initial at the top right) — shows the email and
   whether it is verified, which **market data** the account uses (Upstox live
   or NSE + Yahoo delayed; also the green / amber badge at the top right of the
@@ -488,7 +497,8 @@ price reaches the target (or stop loss) it sends one alert to each channel the
 owner of the trade has on. It uses candle highs/lows, so a target touched
 between two checks still counts. Editing a target or stop re-arms its alert.
 On the free feed prices can lag by about 15 minutes; the admin's trades use
-the broker feed.
+the broker feed. From 15:20, a swing BUY trade trading under its 3-month low
+gets one **swing exit** alert: the rule sells on that close.
 
 | Channel | Who | Set up |
 |---|---|---|
@@ -631,8 +641,10 @@ node tests/apps-script.test.js
 The branded website / phone app has six tabs:
 
 - **Intraday** - current 5-minute technical setups with feed/freshness checks.
-- **Swing** - delivery-style long setups from daily candles, daily trend,
-  structure, volume, NIFTY context, and risk/reward.
+- **Swing** - BUY and SELL calls from one mechanical rule on daily candles,
+  buy on a 20-day high, sell on a 3-month low (see [How swing calls are made](#how-swing-calls-are-made)).
+- **Track record** - the top of the Intraday and Swing tabs shows how this
+  app's own past calls actually did, after the user's broker charges.
 - **Results & news** - Screener.in financial status, Google News RSS headlines
   with Moneycontrol/ET context, Gemini sentiment when configured, and NSE
   public corporate-announcement checks.
@@ -723,6 +735,57 @@ the R:R shown gets worse and the trade is probably demoted — with the blocking
 level named on the card. The target is never pushed *past* resistance to
 flatter the number.
 
+### How swing calls are made
+
+Swing calls come from one fixed rule (a Donchian breakout: in on a 20-day
+high, out on a 63-session low), not a score. The 20-day entry was the only
+swing entry with a measurable edge in the ten-year backtest (below), and the
+score-based setups it replaced had none. The 3-month exit replaced a 20-day
+exit on 20 Dec 2026 after a walk-forward test (below). The rule decides on
+the **daily close** and acts at the **next open**:
+
+| Label | When | What to do |
+|---|---|---|
+| **SWING BUY** | Flat, and the close is above the highest high of the previous 20 sessions | Buy at the next open. Stop 2 × ATR(14) under the fill. **No target.** |
+| **HOLD** | The rule bought earlier and is still in (the card shows when, at what price, and the gain in R) | Keep it. The stop stays where it was set. |
+| **SWING SELL** | A close below the lowest low of the previous 63 sessions (about 3 months), or the 2 × ATR stop touched | Sell at the next open (or near the close) if you hold it. Not a short: a cash-market short cannot be held overnight. |
+| **WATCH** | Within 3 % under the 20-day high | Buys on a close above the level shown. |
+| **AVOID** | Anything else | Nothing to do. |
+
+- The number on the card is **where the price sits in its 20-day range**
+  (0 = at the low, 100 = at or above the high), not a quality score.
+- During market hours the last daily bar is still forming, so a BUY or
+  SELL is marked **provisional until the 15:30 close**.
+- The exit trails: "Sell below" is the 3-month low, which rises as the
+  trend runs. A dip under the 20-day low does not sell. Most trades lose a
+  little; a few long trends pay for them (about 3 trades in 10 win, held
+  about 72 sessions, 3½ months, on average). Size small: 0.5 % of capital at risk per
+  trade (see the Monte Carlo row below).
+- HOLD is the rule's own position, replayed from the last year of daily
+  bars (`CONFIG.DAILY_RANGE = '1y'`; intraday scoring still reads only the
+  last ~6 months, as it was tested). It does not know what you bought: your
+  trades are in **My trades**.
+
+### Live track record
+
+`SignalLog.gs` logs every BUY / SELL call the dashboard shows (one Firestore
+document per stock, side and day in `signalLog`; the first sighting counts)
+and scores it from the price data afterwards. Scoring runs from the
+one-minute trade monitor, at most twice a day (first run of the day, and
+after 15:20).
+
+- **Intraday** calls are logged only while the market is live. Fill at the
+  next 5-minute open, then the call's own stop and target, out at 15:15.
+  A gap through a level fills at the open.
+- **Swing BUY** counts only if the day's close confirms it. Fill at the next
+  open, then the 2 × ATR stop or the next open after a close under the
+  3-month low, the same as the backtest.
+- **Swing SELL** is scored by the move over the next 10 sessions (lower =
+  right).
+- 5 bps of slippage on each fill. R is stored before charges; the app takes
+  off each user's own broker charges (at ₹1 lakh a call) when it shows the
+  record. `signalStats/summary` keeps the latest 400 closed calls.
+
 ---
 
 ## Before you trade this with real money
@@ -739,7 +802,9 @@ future bars. The honesty rules it enforces:
 - When one bar's range contains both the target and the stop, **the loss is
   booked.** Without tick data you cannot know which came first, and assuming
   the win is the single most common way backtests lie.
-- 0.06% round-trip costs (brokerage + STT + slippage) come off every trade.
+- 0.18% round-trip costs come off every trade: about 0.08% of MIS charges
+  at ₹1 lakh (brokerage, STT, exchange, GST, stamp) plus 5 bps of slippage
+  on each side.
 - Intraday trades are squared off at 15:15; nothing carries overnight.
 
 Read the **score-band table** first, before the headline win rate. It shows
@@ -761,6 +826,95 @@ an intraday backtest covers about two months — one market regime. That is
 enough to reject a bad strategy, not enough to confirm a good one. For a
 longer study, call `runBacktest({timeframe: 'daily'})`, which uses two years
 of daily bars.
+
+### Ten-year backtest with backtest-lab (run on your computer)
+
+`tools/backtest/` replays the **real scanner code** (the `.gs` files, loaded
+into Node) on history, then judges the trades with the india-trading-skills
+**backtest-lab** engine. That engine handles next-open fills, gap-through
+stops, exact charges, sweeps, walk-forward tests and Monte Carlo runs.
+
+```text
+node tools/backtest/fetch-history.js <data-dir> 10y --intraday   # Yahoo: 10y daily + 60 days of 5-minute bars
+node tools/backtest/scanner-signals.js <data-dir>                 # swing rule, every past session (about 7 minutes)
+python -I tools/backtest/backtest-scanner.py --skills <...>/india-trading-skills/1.3.0/skills \
+    --data <data-dir> --json <data-dir>/report.json --trades-csv <data-dir>/trades.csv   # --entry-n 20 --exit-n 63 by default
+node tools/backtest/intraday-replay.js <data-dir> --json <data-dir>/intraday.json
+```
+
+- **Swing:** `analyseSwingSymbol` runs on each day's last year of bars
+  (`CONFIG.DAILY_RANGE`), as live. A SWING BUY fills at the next open; the
+  position ends at the next open after a SWING SELL close, or at the 2 × ATR
+  stop (resting from the first day). No target, no time exit. It is compared
+  with random entry days using the same exits, and with backtest-lab's own
+  `donchian-breakout` with the same windows as an independent check of the
+  code. Keep `--entry-n` / `--exit-n` equal to `CONFIG.SWING_RULE`.
+- **Intraday:** `analyseSymbol` runs at every 5-minute close up to 14:30.
+  It sees the last 5 sessions of 5-minute bars, 6 months of daily bars and
+  NIFTY's `analyseMarket` at that moment. Each BUY / SELL fills at the next
+  bar's open, with exact MIS charges and a 15:15 square-off.
+- Re-run all four commands after changing the scanner. Data stays in
+  `<data-dir>` (not in Git).
+
+**Results, 20 Dec 2026**: the app's 60 default stocks, Upstox charges, 5 bps
+slippage. The 20-day entry was chosen on 2017–2024 only. The 3-month exit
+was chosen afterwards by a walk-forward test that ran to Dec 2026 (below), so
+the 2025–2026 column is no longer an untouched hold-out.
+
+| Swing rule (live: in on a 20-day high, out on a 3-month low) | 2017 – 2024 | 2025 – Dec 2026 | Whole period |
+|---|---|---|---|
+| Trades | 923 | 340 | 1,263 |
+| Win rate | 28.0 % | 26.5 % | 27.5 % |
+| Expectancy after costs | +1.35 R (t = 6.4) | −0.13 R (t = −1.1) | +0.93 R (t = 5.9), profit factor 2.21 |
+| Stocks that made money | 54 of 59 | 21 of 60 | 50 of 60 |
+| Median CAGR per stock vs buy & hold | 7.9 % vs 14.3 % | −3.4 % vs 6.6 % | 5.1 % vs 11.6 % |
+| Max drawdown (median stock) vs buy & hold | −40.0 % vs −53.6 % | −23.6 % vs −26.9 % | −41.4 % vs −55.3 % |
+
+- **Same code as live:** backtest-lab's own 20/63 breakout entered on the
+  same day for 1,251 of the 1,263 trades (99.0 %), +0.97 R.
+- **Years** (by exit year): 2017 −0.96 R, 2018 +0.14, 2019 −0.34,
+  2020 −0.29, 2021 +4.10, 2022 +1.74, 2023 +0.83, 2024 +4.48,
+  2025 −0.09, 2026 +0.55. Trend years carry it; sideways years lose a little.
+- **Random entries with the same exits:** +0.64 R (median of 20 runs); none
+  of the 20 matched the rule, so the 20-day entry adds about 0.3 R a trade.
+- **Stress:** 15 bps slippage +0.89 R; Zerodha charges +0.94 R; NIFTY
+  200-day filter +0.70 R (worse). Charges are about 3 % of gross profit.
+  Average hold 72 sessions; 834 of the 1,263 trades end at the stop (the
+  median trade is −1.05 R).
+- **Walk-forward per stock** (3 years in, 1 out, entry 20/40/55 × exit
+  20/40/63): median efficiency 0.50, the pass mark; it holds up on 29
+  stocks, degrades on 20 and fails on 10.
+- **Monte Carlo** at 0.5 % risk a trade: median worst drawdown 18.6 %,
+  1 run in 20 worse than 28.4 %, and a 12 % chance of a 25 % drawdown.
+- It does not beat buying and holding these stocks; it holds cash part of the
+  time. The list is today's large caps, which flatters any long strategy.
+
+**Why the exit is the 3-month low (walk-forward, 20 Dec 2026).** Each year
+from 2020 to 2026 used whichever exit (the 20-day, 40-day or 3-month low)
+had made the most over the 3 years before it, then was judged on that year:
+
+| 2020 – 2026, chosen without hindsight | Trades | Won | Avg | Total |
+|---|---|---|---|---|
+| Exit re-chosen each year (the 3-month low in 5 of 7 years) | 929 | 32 % | +1.04 R | +966 R |
+| Always the 20-day low | 1,400 | 35 % | +0.57 R | +797 R |
+| 200-day trend filter on the stock, re-chosen each year | 1,358 | 35 % | +0.54 R | +734 R (rejected) |
+
+The longer exit was better in 4 of the 7 years and worse in 2021 and 2025.
+Longer **entry** windows did worse on 2017–2024 with every exit. On
+2025–2026 (20-day low exit) a 40-day high was level with the 20-day high
+(−0.10 R against −0.11 R a trade), and a 3-month or 6-month high was worse
+(−0.21 R and −0.26 R).
+
+| Replaced / unchanged | Result |
+|---|---|
+| 20-day high in, 20-day low out (live on 20 Dec 2026, replaced the same day) | 1,936 trades, 33 % won, +0.39 R (t = 5.0); 2017–2024 +0.54 R; 2025–2026 −0.10 R |
+| Old score-based swing setups (2,815 trades) | +0.01 R (t = 0.3); 2025–2026 −0.22 R (t = −3.9); walk-forward efficiency 0.12: fails |
+| Intraday calls, 22 Sep – 18 Dec 2026 (8,432 trades) | 32.7 % won; −0.19 R before costs, −0.40 R after (t = −29); random entries −0.44 R; 57 of 60 sessions lost |
+
+Intraday: every label (STRONG BUY, BUY, SELL, STRONG SELL) loses money even
+before charges, and charges take 41 % of gross profit. The calls are still
+shown, as asked, with the backtest line and the live track record above
+them, so their real results are visible before anyone acts on them.
 
 ### Then forward-test
 
@@ -792,7 +946,6 @@ Edit values in the **Settings** sheet; they take effect within 5 minutes.
 | `MAX_OPEN_POSITIONS` | `5` | Cap on simultaneous open paper positions |
 | `DASHBOARD_SCAN_LIMIT` | `40` | Max enabled stocks scanned by the web dashboard (3–60; also editable in the app's Stocks tab); menu scans still scan all |
 | `DASHBOARD_MIN_SCORE` | `0` | Hide weak results from the dashboard |
-| `SWING_MIN_SCORE` | `0` | Hide weak swing setups from the dashboard |
 | `DASHBOARD_INTELLIGENCE_LIMIT` | `8` | Top symbols enriched with company results and recent news |
 | `DASHBOARD_INTELLIGENCE_MODE` | `CACHE_ONLY` | `CACHE_ONLY` keeps page loads fast; run the menu refresh for live Screener/news |
 | `NSE_PUBLIC_EXTRA_QUOTE_LIMIT` | `6` | Individual NSE quote calls for symbols missing from the NIFTY index snapshot |

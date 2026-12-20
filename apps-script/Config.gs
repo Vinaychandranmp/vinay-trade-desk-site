@@ -48,7 +48,8 @@ var CONFIG = {
   INTRADAY_INTERVAL: '5m',    // 1m, 2m, 5m, 15m, 30m, 60m
   INTRADAY_RANGE:    '5d',    // Yahoo caps 5m data at ~60d, 1m at 7d
   DAILY_INTERVAL:    '1d',
-  DAILY_RANGE:       '6mo',
+  DAILY_RANGE:       '1y',    // the swing rule follows positions held for months
+  INTRADAY_DAILY_BARS: 125,   // intraday reads the last ~6 months of these, as backtested
 
   // ---------------------------------------------------------------
   // Network / throughput
@@ -120,9 +121,17 @@ var CONFIG = {
   THRESHOLDS: {
     STRONG: 75,
     NORMAL: 65,
-    WAIT:   52,
-    SWING_BUY: 72,
-    SWING_WATCH: 58
+    WAIT:   52
+  },
+
+  // Swing: the 20-day breakout rule (Scanner.gs analyseSwingSymbol)
+  SWING_RULE: {
+    ENTRY_N: 20,    // buy on a close above the high of the previous 20 sessions
+    EXIT_N: 63,     // sell on a close below the low of the previous 63 sessions (about 3 months)
+    EXIT_NAME: '3-month low',
+    STOP_ATR: 2,    // protective stop this many ATRs under the fill
+    ATR_N: 14,
+    WATCH_PCT: 3    // WATCH when within this % under the 20-day high
   },
 
   // Liquidity filter — skip illiquid counters

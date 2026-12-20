@@ -131,6 +131,16 @@ assert.match(g.items.find(i => i.check === 'session').detail, /Christmas: the ma
 const j = TC.journal([{ id: 'X', symbol: 'X', side: 'BUY', type: 'SWING', entry: 100, qty: 10, status: 'CLOSED', pnl: 2, exitPrice: 100.2, closedDate: '2026-12-21' }], 'upstox');
 assert.strictEqual(j[0].outcome, 'loss', 'a Rs 2 gross gain is a loss after Upstox delivery charges');
 
+// Swing rule: no target, a trailing exit level instead.
+g = TC.gate({ plan: PLAN, type: 'SWING', side: 'BUY', entry: 1450, stop: 1410, qty: 13, exitBelow: 1380, now: MON_11AM });
+let exitItem = g.items.find(i => i.check === 'target');
+assert.strictEqual(exitItem.status, 'PASS', 'an exit level counts as the exit plan');
+assert.match(exitItem.detail, /daily close below Rs 1,380\.00 \(the 3-month low, which rises/);
+assert.match(TC.gate({ plan: PLAN, type: 'SWING', side: 'BUY', entry: 1450, stop: 1410, qty: 13, exitBelow: 1380, exitName: '40-day low', now: MON_11AM })
+  .items.find(i => i.check === 'target').detail, /the 40-day low/);
+g = TC.gate({ plan: PLAN, type: 'SWING', side: 'BUY', entry: 1450, stop: 1410, qty: 13, now: MON_11AM });
+assert.strictEqual(g.items.find(i => i.check === 'target').status, 'WARN', 'no target and no exit level still warns');
+
 assert.strictEqual(TC.inr(1234567.5), 'Rs 12,34,567.50');
 assert.strictEqual(TC.inr(-950, 0), '-Rs 950');
 console.log('\nALL TRADE CHECK TESTS PASSED');

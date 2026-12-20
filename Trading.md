@@ -581,3 +581,84 @@ deployment.
 Deleted the retired `functions/` folder (the Cloudflare Pages bridge,
 `functions/api/dashboard.js`). It called the archived deployment, and
 NexTrade's per-user dashboard needs a sign-in, so it could not work.
+
+## Backtest, swing rule and live track record
+
+**Backtest (20 Dec 2026).** New `tools/backtest/`: `fetch-history.js`
+(Yahoo: 10 years of daily bars, 60 days of 5-minute bars), `load-scanner.js`
+(loads the real `.gs` files into Node), `scanner-signals.js` (the swing rule
+replayed for every past session), `intraday-replay.js` (intraday calls at
+every 5-minute close) and `backtest-scanner.py` (scores the swing calls with
+the india-trading-skills backtest-lab engine: periods, independent check,
+random baseline, stress, walk-forward, Monte Carlo). Results are in the README.
+The old score-based swing setups showed no edge (+0.01 R; 2025-26 -0.22 R) and
+intraday calls lost -0.40 R a call after charges.
+
+**Swing calls now come from one rule, the 20-day breakout (Donchian 20/20):**
+BUY on a close above the previous 20-day high, SELL on a close below the
+20-day low or when the 2 x ATR stop is touched, no target. Labels SWING BUY,
+SWING SELL, HOLD, WATCH, AVOID; the card number is the price's place in its
+20-day range. Calls are provisional until the 15:30 close. Ten-year test on 60
+stocks: +0.54 R a trade on 2017-2024, -0.10 R on the held-out 2025-2026; the
+live code matched backtest-lab's own breakout on 99.8 % of entries. Intraday
+BUY / SELL logic is unchanged, as asked.
+
+- `Scanner.gs`: new `analyseSwingSymbol`, `swingRulePosition_`,
+  `swingSessionOpen_`; the old swing scoring functions removed.
+  `Config.gs`: `SWING_RULE` replaces the swing thresholds.
+- New `SignalLog.gs`: logs every BUY / SELL call shown (Firestore
+  `signalLog`, one document per stock, side and day) and scores it at most
+  twice a day from the trade monitor; `signalStats/summary` keeps the latest
+  400. New app action `signalRecord`. Stop-triggered swing sells are
+  confirmed by the day's low. `Firestore.gs`: `fsCreateMany_` (create-only
+  batch write).
+- `MyTrades.gs`: a swing trade may have no target; from 15:20 one "Swing exit"
+  alert when a swing buy trades under its 20-day low (`checkSwingExits_`).
+- `UserDashboard.gs`, `WebApp.gs`, `Intelligence.gs`, `Index.html`: new
+  labels and counts; `SWING_MIN_SCORE` removed (also from `Setup.gs`); scan
+  cache key now `sym_v2_`.
+- `AppApi.gs` / `Setup.gs`: ZOMATO is now ETERNAL; saved stocks move to the
+  new symbol automatically (`RENAMED_SYMBOLS_`).
+- `Backtest.gs`: round-trip cost 0.06 % -> 0.18 % (real MIS charges plus
+  slippage).
+- Website: new swing cards (entry, stop, "sell below", no target), filters
+  Buy & sell / Buy / Sell / Holding / Watch / All, a track-record panel on the
+  Intraday and Swing tabs (after the user's own broker charges), target
+  optional for swing trades, the trade check accepts the 20-day-low exit plan,
+  price ranges no longer cut off on phones, service worker cache v3.
+- Tests: swing rule, track-record scoring, swing exit alert, rename; both
+  suites pass.
+- Deployed: Apps Script versions 45-48 on the NexTrade deployment; hosting
+  `nextrade-in` redeployed.
+
+### Swing exit moved to the 3-month low
+
+The SELL now comes on a close below the previous **63-session (3-month) low**
+instead of the 20-day low; the entry (a close above the 20-day high) and the
+2 x ATR stop are unchanged. A walk-forward test chose the exit each year from
+2020 to 2026 using only the 3 years before it: it picked the 3-month low in 5
+of 7 years and made +966 R against +797 R for always using the 20-day low. A
+200-day trend filter was tested the same way and rejected (+734 R); longer
+entry windows did not help. Ten-year check of the live code: 1,263 trades,
+27.5 % won, +1.35 R a trade on 2017-2024, -0.13 R on 2025-2026, held 72
+sessions on average; backtest-lab's own 20/63 breakout matched 99.0 % of the
+entries. Full numbers are in the README.
+
+- `Config.gs`: `SWING_RULE.EXIT_N = 63` and `EXIT_NAME`; `DAILY_RANGE` is now
+  a year so the rule has enough bars and HOLD replays a year;
+  `INTRADAY_DAILY_BARS = 125` keeps intraday scoring on its old 6 months.
+  `DataProvider.gs`: daily cache key `daily1y_`.
+- `Scanner.gs`: the 3-month exit, `intradayDaily_`, a dated "hit the stop"
+  reason, and `stopHit` on cards that sell because of the stop.
+- `SignalLog.gs`: a swing SELL is logged at the 3-month low (confirmed by the
+  close) or at the stop (`trigger: 'STOP'`, confirmed by the day's low); the
+  swing exit alert fires under the 3-month low. The one existing stop sell in
+  Firestore was corrected to match.
+- `UserDashboard.gs`: scan cache key `sym_v3_`, so no old cards are served.
+- Website: "Sell below" shows the 3-month low, a "Stop hit" row, the new
+  backtest note, and a message when there is no new buy or sell (with the
+  Holding and Watch counts). The trade check names the 3-month low.
+- `tools/backtest`: `--entry-n` / `--exit-n` (default 20 / 63).
+- Tests updated for the new exit; both suites pass.
+- Deployed: Apps Script version 49 on the NexTrade deployment; hosting
+  `nextrade-in` redeployed. Checked live with a throwaway account (deleted).

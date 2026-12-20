@@ -170,13 +170,14 @@ function providerStatus_() {
  * Fetches daily candles. Cached for the session because daily bars
  * only change once per day and this halves the network cost of a scan.
  */
+var DAILY_CACHE_KEY_ = 'daily1y_';   // changes with CONFIG.DAILY_RANGE
 function fetchDailyBatch(symbols) {
   const cache = CacheService.getScriptCache();
   const out = {};
   const missing = [];
 
   symbols.forEach(function (s) {
-    const hit = cache.get('daily_' + s);
+    const hit = cache.get(DAILY_CACHE_KEY_ + s);
     if (hit) {
       try {
         out[s] = reviveSeries_(JSON.parse(hit));
@@ -194,12 +195,12 @@ function fetchDailyBatch(symbols) {
       out[s] = fresh[s];
       if (fresh[s].ok) {
         try {
-          // Cache only the last 220 bars — enough for EMA200, small enough
-          // to stay under the 100KB per-key cache limit.
+          // Cache at most 260 bars (a year), well under the 100KB per-key
+          // cache limit.
           const trimmed = Object.assign({}, fresh[s], {
-            bars: fresh[s].bars.slice(-220)
+            bars: fresh[s].bars.slice(-260)
           });
-          cache.put('daily_' + s, JSON.stringify(trimmed),
+          cache.put(DAILY_CACHE_KEY_ + s, JSON.stringify(trimmed),
                     CONFIG.DAILY_CACHE_MINUTES * 60);
         } catch (e) { /* cache is optional */ }
       }

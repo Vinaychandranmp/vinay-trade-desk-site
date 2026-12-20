@@ -50,6 +50,15 @@ for broker in ("upstox", "zerodha", "groww", "angelone", "dhan"):
                                      "price": charges.breakeven_sell(seg, buy, qty, broker=broker)})
         out["breakeven"].append({"broker": broker, "segment": "intraday", "side": "short", "entry": 2465, "qty": 200,
                                  "price": charges.breakeven_buy_for_short("intraday", 2465, 200, broker=broker)})
+    # Option buys (premiums per unit; qty = lots x lot size). Appended after the cash cases.
+    for buy, sell, qty in ((120, 150, 130), (95.5, 71.3, 65), (12.4, 0.05, 650), (204.85, 312.6, 30)):
+        r = charges.calculate("options", buy, sell, qty, broker=broker)
+        out["charges"].append({k: r[k] for k in (
+            "segment", "broker_key", "buy", "sell", "qty", "brokerage", "stt", "exchange_txn", "sebi_fee",
+            "ipft", "stamp_duty", "gst", "dp_charges", "total_charges", "gross_pnl", "net_pnl")})
+    for buy, qty in ((95.5, 65), (12.4, 650)):
+        out["breakeven"].append({"broker": broker, "segment": "options", "side": "long", "entry": buy, "qty": qty,
+                                 "price": charges.breakeven_sell("options", buy, qty, broker=broker)})
 
 # ---- sizing: brute force with the skills' exact charges ----------------------
 def brute_size(capital, risk_pct, entry, stop, seg, broker, max_alloc=20.0, lev=1.0):
@@ -78,6 +87,27 @@ for args in ((100000, 1, 1450, 1410, "delivery", "upstox"), (500000, 1, 1450, 14
     lev = args[7] if len(args) > 7 else 1.0
     out["sizing"].append({"capital": capital, "riskPct": rp, "entry": e, "stop": s, "segment": seg, "broker": broker,
                           "maxAllocPct": alloc, "leverage": lev, "qty": brute_size(capital, rp, e, s, seg, broker, alloc, lev)})
+
+
+def brute_lots(capital, risk_pct, entry, stop, broker, lot, max_alloc=20.0):
+    """Option buys: whole lots whose loss at the stop (exact charges) fits the budget."""
+    budget = capital * risk_pct / 100
+    cap_lots = math.floor(capital * max_alloc / 100 / (entry * lot))
+    best = 0
+    for n in range(1, cap_lots + 1):
+        c = charges.calculate("options", entry, stop, n * lot, broker=broker)["total_charges"]
+        if (entry - stop) * n * lot + c <= budget + 0.005:
+            best = n
+        else:
+            break
+    return best
+
+
+for capital, rp, e, s, broker, lot, alloc in ((300000, 1, 150, 120, "upstox", 65, 20), (1000000, 1, 95.5, 70.2, "zerodha", 65, 20),
+                                             (100000, 1, 110, 80, "upstox", 65, 20), (500000, 2, 40, 25, "groww", 65, 5)):
+    n = brute_lots(capital, rp, e, s, broker, lot, alloc)
+    out["sizing"].append({"capital": capital, "riskPct": rp, "entry": e, "stop": s, "segment": "options", "broker": broker,
+                          "maxAllocPct": alloc, "leverage": 1.0, "lotSize": lot, "lots": n, "qty": n * lot})
 
 # ---- circuit breaker -------------------------------------------------------------
 def breaker_case(name, rows, as_of, capital=100000, risk_pct=1.0):

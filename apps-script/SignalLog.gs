@@ -13,12 +13,16 @@
  *   Swing SELL  counts only if that day closed below the 3-month low (or
  *               touched the rule's stop, for a stop call); scored
  *               by the move from the next open over the next 10 sessions.
+ *   Option      (owner only, Options.gs) scored like an intraday buy, on
+ *               the option's own 5-minute premiums from Upstox.
  * Slippage is 5 bps a side. R (profit / risk to the stop) is stored before
  * charges; the app takes off each user's own broker charges.
  *
  *   signalLog/{id}       one call. Ids: I_<yyyymmdd>_<SYMBOL>_<L|S> (the first
- *                        intraday call per stock, side and day) and
- *                        S_<yyyymmdd>_<SYMBOL>_<B|X> (swing buy / sell)
+ *                        intraday call per stock, side and day),
+ *                        S_<yyyymmdd>_<SYMBOL>_<B|X> (swing buy / sell) and
+ *                        O_<yyyymmdd>_<CE|PE> (the first NIFTY option call of
+ *                        each kind and day)
  *   signalStats/summary  the latest closed calls, read by the app
  *
  * Recording happens in the dashboard request (one Firestore call, only for
@@ -113,6 +117,7 @@ function updateSignalLog_() {
 
   const open = fsQuery_(SIGNAL_LOG_, 'status', 'OPEN').concat(fsQuery_(SIGNAL_LOG_, 'status', 'PENDING'));
   const intraday = open.filter(function (d) { return d.data.kind === 'INTRADAY' && (d.data.date < today || late); });
+  const options = open.filter(function (d) { return d.data.kind === 'OPTION' && (d.data.date < today || late); });
   const swing = swingDue ? open.filter(function (d) { return d.data.kind === 'SWING' && d.data.date < today; }) : [];
   const writes = [];
   const closed = [];
@@ -126,6 +131,7 @@ function updateSignalLog_() {
     const bars = fetchIntradayBatch(uniqueSymbols_(intraday));
     intraday.forEach(function (d) { apply(d, scoreIntradayCall_(d.data, bars[d.data.symbol], today, late)); });
   }
+  options.forEach(function (d) { apply(d, scoreIntradayCall_(d.data, optCallSeries_(d.data, today), today, late)); });
   if (swing.length) {
     const daily = fetchDailyBatch(uniqueSymbols_(swing));
     swing.forEach(function (d) { apply(d, scoreSwingCall_(d.data, daily[d.data.symbol], today)); });
@@ -268,7 +274,8 @@ function scoreSwingCall_(c, series, today) {
 /** Compact form of a finished call for the summary document. */
 function compactCall_(c) {
   return {
-    k: c.kind === 'SWING' ? 'S' : 'I', s: c.symbol, l: c.label, sd: c.side, d: c.date,
+    k: c.kind === 'SWING' ? 'S' : c.kind === 'OPTION' ? 'O' : 'I', s: c.symbol, l: c.label, sd: c.side, d: c.date,
+    q: c.lotSize == null ? null : c.lotSize,
     st: c.status, f: c.fill == null ? null : c.fill, x: c.exit == null ? null : c.exit,
     ru: c.riskUnit == null ? null : c.riskUnit, r: c.r == null ? null : c.r,
     w: c.exitReason || '', mv: c.movePct == null ? null : c.movePct
@@ -293,8 +300,15 @@ function updateSignalStats_(closedNow, openCount) {
   try { CacheService.getScriptCache().remove(SIGNAL_STATS_CACHE_); } catch (e) { /* expires on its own */ }
 }
 
-/** API: the live record for the Intraday and Swing tabs. */
-function api_signalRecord_() {
+/** API: the live record for the Intraday, Swing and Options tabs. */
+function api_signalRecord_(ctx) {
+  const out = signalRecordAll_();
+  // Option calls are the owner's alone (Options.gs): other accounts never see them.
+  if (ctx && ctx.user && ctx.user.isAdmin) return out;
+  return Object.assign({}, out, { recent: out.recent.filter(function (c) { return c.k !== 'O'; }) });
+}
+
+function signalRecordAll_() {
   const cache = CacheService.getScriptCache();
   try {
     const hit = cache.get(SIGNAL_STATS_CACHE_);

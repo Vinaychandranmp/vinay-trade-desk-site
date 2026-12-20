@@ -96,6 +96,7 @@ apps-script/            Backend: Google Apps Script code (uploaded with clasp)
   Indicators.gs           EMA, RSI, MACD, ATR, VWAP, Bollinger, ...
   Scanner.gs              Intraday scoring + risk engine; the swing rule (20-day high in, 3-month low out)
   SignalLog.gs            Live track record: logs every BUY / SELL call and scores it later
+  Options.gs              NIFTY option calls for the owner: ATM CE / PE buys from the NIFTY signal (Upstox)
   TimingModel.gs          Entry / exit time windows, market status
   Intelligence.gs         Results (Screener.in), news, sentiment, announcements
   Backtest.gs             Backtester
@@ -215,6 +216,8 @@ own edits.
 | How much daily history is loaded (swing needs a year) | `Config.gs` + `DataProvider.gs` | `CONFIG.DAILY_RANGE`, `INTRADAY_DAILY_BARS`, `DAILY_CACHE_KEY_` |
 | Live track record of every BUY / SELL call | `apps-script/SignalLog.gs` | `recordSignals_`, `updateSignalLog_`, `scoreIntradayCall_`, `scoreSwingCall_` |
 | Swing exit alert (close under the 3-month low) | `SignalLog.gs` + `MyTrades.gs` | `checkSwingExits_`, `swingExitsDue_` |
+| NIFTY option calls (owner only): contract, premium stop / target | `apps-script/Options.gs` + `Config.gs` | `buildOptionCall_`, `optCallFromIndex_`, `optPickExpiry_`, `CONFIG.OPTIONS` |
+| NIFTY options tab | `website/app.js` | `renderOptions`, `renderOptionCard`, `loadOptionCall` |
 | Renamed NSE symbols (ZOMATO → ETERNAL, …) | `apps-script/AppApi.gs` | `RENAMED_SYMBOLS_`, `moveRenamedStocks_` |
 | Entry / exit time windows | `apps-script/TimingModel.gs` | `pickEntryWindow`, `computeExitWindow` |
 | Market hours, no-new-entry time, square-off | `apps-script/Config.gs` | `CONFIG.MARKET` |
@@ -638,12 +641,15 @@ node tests/apps-script.test.js
 
 ## What the dashboard gives you
 
-The branded website / phone app has six tabs:
+The branded website / phone app has six tabs (seven for the owner):
 
 - **Intraday** - current 5-minute technical setups with feed/freshness checks.
 - **Swing** - BUY and SELL calls from one mechanical rule on daily candles,
   buy on a 20-day high, sell on a 3-month low (see [How swing calls are made](#how-swing-calls-are-made)).
-- **Track record** - the top of the Intraday and Swing tabs shows how this
+- **NIFTY options** (owner only) - the NIFTY intraday signal as a buy of the
+  at-the-money CE or PE, with premium stop and target and lot size (see
+  [NIFTY option calls](#nifty-option-calls-owner-only)).
+- **Track record** - the Intraday, Swing and NIFTY options tabs show how this
   app's own past calls actually did, after the user's broker charges.
 - **Results & news** - Screener.in financial status, Google News RSS headlines
   with Moneycontrol/ET context, Gemini sentiment when configured, and NSE
@@ -786,6 +792,69 @@ after 15:20).
   off each user's own broker charges (at ₹1 lakh a call) when it shows the
   record. `signalStats/summary` keeps the latest 400 closed calls.
 
+### NIFTY option calls (owner only)
+
+The **NIFTY options** tab appears only for the owner account (`isAdmin`),
+and the `optionCall` action refuses everyone else. It runs on the owner's
+Upstox token (`UPSTOX_ACCESS_TOKEN`); without a working token the tab says so.
+It shows buy calls only. It never sells options, keeps no option chain screen
+and places no orders.
+
+How a call is made (`Options.gs`):
+
+- NIFTY 50 5-minute bars come from Upstox (the historical and the intraday
+  candle APIs, merged) and daily bars from Yahoo (`^NSEI`). The stock cards'
+  intraday scoring runs on the index (`analyseSymbol(..., { index: true })`).
+  NIFTY has no volume, so the volume part is left out and the other six parts
+  are scaled up to 100.
+- BUY or STRONG BUY → buy the at-the-money call (CE). SELL or STRONG SELL →
+  buy the at-the-money put (PE). WAIT → no call.
+- Contract: the nearest expiry after today (never the expiry day itself) and
+  the strike nearest the spot (50-point steps). Expiries and the lot size come
+  from Upstox's contract list. Premium, bid / ask, IV, delta and OI come from
+  its option chain.
+- Premium stop and target: the live premium plus the Black-Scholes change in
+  the option's value if NIFTY reaches its own stop or target (at the chain's
+  IV), rounded to 0.05. Square off by 15:15.
+- A reading counts as a call only from 09:15 to 14:30 on a trading day.
+  Outside those hours the tab shows it as a preview. The first CE call and the
+  first PE call of each day are logged (`signalLog/O_<date>_<CE|PE>`) and
+  scored after the close like an intraday buy, on the option's own Upstox
+  5-minute prices. `signalRecord` leaves these rows out for every other
+  account.
+- The app sizes the call in whole lots from the owner's trading plan, using
+  `trade-check.js` with option charges: STT 0.15 % of the sell premium, NSE
+  0.03553 %, stamp duty 0.003 % on the buy, ₹20 an order. It warns when one lot
+  risks more than the plan allows.
+
+Settings: `CONFIG.OPTIONS` in `Config.gs` (underlying, Upstox instrument
+key, strike step, a fallback lot size and the risk-free rate for
+Black-Scholes).
+
+**Backtest (modelled premiums).** Upstox serves candles only for live
+contracts (expired ones need Upstox Plus), so past option prices are
+modelled. `node tools/backtest/options-replay.js <data-dir>` replays the real
+`Options.gs` and `Scanner.gs` on 60 sessions of NIFTY 5-minute bars
+(22 Sep – 18 Dec 2026). Each call is priced with Black-Scholes at the previous
+day's India VIX close and filled at the next bar's open with 0.5 premium
+points of slippage each side, on 1 lot with Upstox charges. The replay also
+runs random entries for comparison.
+
+| Calls | Result |
+|---|---|
+| All | 78 calls, 46 % won, +0.21 R a call after charges (+0.24 R before; t = 1.4, profit factor 1.49) |
+| CE (BUY, STRONG BUY) | 39 calls, 56 % won, +0.35 R |
+| PE (SELL, STRONG SELL) | 39 calls, 36 % won, +0.08 R |
+| Random entries, same exits | median +0.14 R; 3 of 20 runs did as well |
+| More slippage | 1 point a side +0.18 R; 2 points +0.13 R |
+| Days to expiry | 1 day: 14 calls +0.23 R; 2–3 days: 5 calls +1.79 R; 4 or more: 59 calls +0.08 R |
+
+Median risk of one lot was ₹2,619 (average premium 157.8), and 24 of the 60
+sessions lost money. The result is positive in the model but not
+statistically significant. The model also leaves out IV changes, skew and
+real bid-ask spreads. Treat the tab's live record as the real test before
+trading more than one lot.
+
 ---
 
 ## Before you trade this with real money
@@ -910,6 +979,7 @@ Longer **entry** windows did worse on 2017–2024 with every exit. On
 | 20-day high in, 20-day low out (live on 20 Dec 2026, replaced the same day) | 1,936 trades, 33 % won, +0.39 R (t = 5.0); 2017–2024 +0.54 R; 2025–2026 −0.10 R |
 | Old score-based swing setups (2,815 trades) | +0.01 R (t = 0.3); 2025–2026 −0.22 R (t = −3.9); walk-forward efficiency 0.12: fails |
 | Intraday calls, 22 Sep – 18 Dec 2026 (8,432 trades) | 32.7 % won; −0.19 R before costs, −0.40 R after (t = −29); random entries −0.44 R; 57 of 60 sessions lost |
+| NIFTY option buys, same sessions (78 calls, modelled premiums) | 46 % won, +0.21 R after charges (t = 1.4); random entries +0.14 R. See "NIFTY option calls" |
 
 Intraday: every label (STRONG BUY, BUY, SELL, STRONG SELL) loses money even
 before charges, and charges take 41 % of gross profit. The calls are still

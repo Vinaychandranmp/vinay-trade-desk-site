@@ -36,7 +36,12 @@
     check: null,
     record: null,          // live track record (signalRecord API)
     recordAt: 0,
-    recordLoading: false
+    recordLoading: false,
+    optionCall: null,      // the owner's NIFTY option call (optionCall API, Options.gs)
+    optionAt: 0,
+    optionLoading: false,
+    optionError: '',
+    optionTimer: null
   };
 
   // Trade check engine (trade-check.js, ported from india-trading-skills).
@@ -160,6 +165,7 @@
   }
 
   function renderFilters() {
+    filterGroup.hidden = state.mode === 'OPTIONS';
     var filters = filtersForMode(state.mode);
     var hasCurrent = filters.some(function (filter) { return filter.value === state.filter; });
     if (!hasCurrent) state.filter = filters[0].value;
@@ -203,6 +209,7 @@
         { value: 'DISABLED', label: 'Disabled' }
       ];
     }
+    if (mode === 'OPTIONS') return [{ value: 'CALL', label: 'NIFTY' }];
     if (mode === 'IPO') {
       return [
         { value: 'OPEN', label: 'Open now' },
@@ -221,6 +228,7 @@
   function renderSignals() {
     if (isPrivateMode()) renderPrivateMode();
     else if (state.mode === 'IPO') renderIpos();
+    else if (state.mode === 'OPTIONS') renderOptions();
     else if (state.mode === 'SWING') renderSwingSignals();
     else if (state.mode === 'INTELLIGENCE') renderIntelligence();
     else renderIntradaySignals();
@@ -274,8 +282,13 @@
   var BACKTEST_NOTE = {
     INTRADAY: 'Backtest, 60 sessions Sep-Dec 2026 on 60 stocks: 33% of these calls won, -0.40R a call after charges; random entries did as well.',
     SWING: 'Backtest of this rule on 60 stocks: 2017-2024 won 28%, +1.35R a trade after charges; 2025-2026 won 27%, -0.13R. ' +
-      'About 7 trades in 10 lose; a few long trends carry it, so size small (0.5% risk a trade).'
+      'About 7 trades in 10 lose; a few long trends carry it, so size small (0.5% risk a trade).',
+    OPTION: 'Modelled backtest, 60 sessions Sep-Dec 2026 (premiums worked out with Black-Scholes at India VIX, not real option prices): ' +
+      '78 calls, 46% won, +0.21R a call after charges and 0.5 points slippage a side. Random entries made +0.14R, so the edge is not proven. ' +
+      'Median risk of one lot Rs 2,619.'
   };
+  var RECORD_KIND = { INTRADAY: 'I', SWING: 'S', OPTION: 'O' };
+  var RECORD_SEGMENT = { INTRADAY: 'intraday', SWING: 'delivery', OPTION: 'options' };
 
   function loadSignalRecord(force) {
     if (!isSignedIn() || state.recordLoading) return;
@@ -286,13 +299,13 @@
       state.recordAt = Date.now();
     }).catch(function () { /* the panel still shows the backtest */ }).then(function () {
       state.recordLoading = false;
-      if (state.mode === 'INTRADAY' || state.mode === 'SWING') renderSignals();
+      if (state.mode === 'INTRADAY' || state.mode === 'SWING' || state.mode === 'OPTIONS') renderSignals();
     });
   }
 
   function callNetR(c, segment, broker) {
     if (!(c.f > 0) || !(c.x > 0) || !(c.ru > 0)) return null;
-    var qty = Math.max(1, Math.floor(100000 / c.f));
+    var qty = segment === 'options' ? (c.q || 65) : Math.max(1, Math.floor(100000 / c.f));
     var short = c.sd === 'SHORT';
     var gross = (short ? c.f - c.x : c.x - c.f) * qty;
     var charges = TC.tradeCharges(short ? 'SELL' : 'BUY', segment, c.f, c.x, qty, broker).totalCharges;
@@ -310,8 +323,8 @@
     var rec = state.record;
     var plan = userPlan();
     var broker = (TC.BROKERS[plan.broker] || {}).name || plan.broker;
-    var calls = rec && Array.isArray(rec.recent) ? rec.recent.filter(function (c) { return c.k === (kind === 'SWING' ? 'S' : 'I'); }) : [];
-    var segment = kind === 'SWING' ? 'delivery' : 'intraday';
+    var calls = rec && Array.isArray(rec.recent) ? rec.recent.filter(function (c) { return c.k === RECORD_KIND[kind]; }) : [];
+    var segment = RECORD_SEGMENT[kind];
     var since = rec && rec.since ? ' since ' + ymdShort(rec.since) : '';
     var lines = [];
     var scored = calls.filter(function (c) { return c.st === 'CLOSED' && c.r != null && callNetR(c, segment, plan.broker) != null; });
@@ -319,14 +332,17 @@
     if (scored.length) {
       var nets = scored.map(function (c) { return callNetR(c, segment, plan.broker); });
       var won = nets.filter(function (x) { return x > 0; }).length;
-      lines.push('<strong>Live record' + escapeHtml(since) + ':</strong> ' + scored.length + ' ' + (kind === 'SWING' ? 'buy' : 'intraday') +
+      lines.push('<strong>Live record' + escapeHtml(since) + ':</strong> ' + scored.length + ' ' +
+        (kind === 'SWING' ? 'buy' : kind === 'OPTION' ? 'option' : 'intraday') +
         ' call' + (scored.length === 1 ? '' : 's') + ' scored, ' + Math.round(won / scored.length * 100) + '% won, average ' +
         escapeHtml(formatR(average(scored.map(function (c) { return c.r; })))) + ' before charges and ' +
-        escapeHtml(formatR(average(nets))) + ' after ' + escapeHtml(broker) + ' charges (Rs 1 lakh a call).');
+        escapeHtml(formatR(average(nets))) + ' after ' + escapeHtml(broker) + ' charges (' + (kind === 'OPTION' ? '1 lot' : 'Rs 1 lakh') + ' a call).');
     } else {
       lines.push('<strong>Live record:</strong> ' + (kind === 'SWING'
         ? 'every SWING BUY and SELL shown here is logged and scored from the daily closes. A buy closes only when the rule sells, often months later.'
-        : 'every intraday BUY and SELL shown here is logged and scored after the close: filled at the next 5-minute open, then its own stop and target, out by 15:15.'));
+        : kind === 'OPTION'
+          ? 'the first CE call and the first PE call of each day (09:15-14:30) are logged and scored after the close on the option\'s own 5-minute prices: filled at the next 5-minute open, then the premium stop and target, out by 15:15.'
+          : 'every intraday BUY and SELL shown here is logged and scored after the close: filled at the next 5-minute open, then its own stop and target, out by 15:15.'));
     }
     if (kind === 'SWING') {
       var sells = calls.filter(function (c) { return c.l === 'SWING SELL' && c.st === 'CLOSED' && c.mv != null; });
@@ -717,10 +733,10 @@
   // Workspace modes (tabs) and #hash navigation
   // =====================================================================
 
-  var MODE_HASHES = { INTRADAY: 'intraday', SWING: 'swing', INTELLIGENCE: 'news', IPO: 'ipo', TRADES: 'trades', STOCKS: 'stocks' };
+  var MODE_HASHES = { INTRADAY: 'intraday', SWING: 'swing', OPTIONS: 'options', INTELLIGENCE: 'news', IPO: 'ipo', TRADES: 'trades', STOCKS: 'stocks' };
   var PRIVATE_MODES = { TRADES: true, STOCKS: true };
   // Tabs that load and render their own data (not the market scan).
-  var OWN_SCREEN_MODES = { TRADES: true, STOCKS: true, IPO: true };
+  var OWN_SCREEN_MODES = { TRADES: true, STOCKS: true, IPO: true, OPTIONS: true };
 
   function isPrivateMode(mode) { return !!PRIVATE_MODES[mode || state.mode]; }
   function hasOwnScreen(mode) { return !!OWN_SCREEN_MODES[mode || state.mode]; }
@@ -750,6 +766,7 @@
 
   function setMode(mode, options) {
     if (!MODE_HASHES[mode]) mode = 'INTRADAY';
+    if (mode === 'OPTIONS' && state.profile && !state.profile.isAdmin) mode = 'INTRADAY'; // owner only
     state.mode = mode;
     Array.prototype.forEach.call(document.querySelectorAll('.mode-button'), function (item) {
       var active = item.getAttribute('data-mode') === mode;
@@ -763,7 +780,13 @@
     }
     renderFilters();
     renderSignals();
-    if (mode === 'INTRADAY' || mode === 'SWING') loadSignalRecord(false);
+    if (mode === 'INTRADAY' || mode === 'SWING' || mode === 'OPTIONS') loadSignalRecord(false);
+    if (mode === 'OPTIONS') {
+      startOptionTimer();
+      if (isSignedIn() && (!state.optionCall || Date.now() - state.optionAt > 55000)) loadOptionCall(false);
+    } else {
+      stopOptionTimer();
+    }
 
     if (mode === 'TRADES') {
       startTradesTimer();
@@ -850,6 +873,11 @@
   function resetUserState() {
     stopTradesTimer();
     stopIpoTimer();
+    stopOptionTimer();
+    state.optionCall = null;
+    state.optionAt = 0;
+    state.optionError = '';
+    document.getElementById('optionsModeButton').hidden = true;
     if (state.refreshTimer) window.clearTimeout(state.refreshTimer);
     state.data = null;
     state.record = null;
@@ -1045,6 +1073,9 @@
     if (!profile) return;
     var adminChanged = !state.profile || !!state.profile.isAdmin !== !!profile.isAdmin;
     state.profile = profile;
+    // NIFTY option calls run on the owner's Upstox token, so only the owner gets the tab.
+    document.getElementById('optionsModeButton').hidden = !profile.isAdmin;
+    if (!profile.isAdmin && state.mode === 'OPTIONS') setMode('INTRADAY');
     // The stock panel shows the admin-only scan-limit setting.
     if (adminChanged && state.mode === 'STOCKS' && state.stocks) renderSignals();
   }
@@ -2033,6 +2064,153 @@
   }
 
   // ---------------------------------------------------------------------
+  // NIFTY option calls (owner only): the NIFTY intraday signal as an ATM CE/PE buy
+  // ---------------------------------------------------------------------
+
+  async function loadOptionCall(force) {
+    if (!isSignedIn() || state.optionLoading) return;
+    state.optionLoading = true;
+    if (state.mode === 'OPTIONS') renderSignals();
+    try {
+      state.optionCall = await apiCall('optionCall', { refresh: !!force });
+      state.optionAt = Date.now();
+      state.optionError = '';
+      if (force) toast('Option call refreshed.');
+    } catch (error) {
+      if (error.code === 'FORBIDDEN') {
+        document.getElementById('optionsModeButton').hidden = true;
+        if (state.mode === 'OPTIONS') setMode('INTRADAY');
+      }
+      state.optionError = error.message || 'Could not load the option call.';
+      if (force) toast(state.optionError, 'error');
+    } finally {
+      state.optionLoading = false;
+      if (state.mode === 'OPTIONS') renderSignals();
+    }
+  }
+
+  /* A minute old while the market is open (the server caches a minute too), ten when it is shut. */
+  function optionCallStale() {
+    var st = state.optionCall && state.optionCall.marketStatus;
+    return Date.now() - state.optionAt >= (st && st.state === 'CLOSED' ? 10 : 1) * 60000 - 5000;
+  }
+
+  function startOptionTimer() {
+    stopOptionTimer();
+    state.optionTimer = window.setInterval(function () {
+      if (document.visibilityState === 'visible' && state.mode === 'OPTIONS' && optionCallStale()) loadOptionCall(false);
+    }, 60000);
+  }
+
+  function stopOptionTimer() {
+    if (state.optionTimer) window.clearInterval(state.optionTimer);
+    state.optionTimer = null;
+  }
+
+  function weekdayDate(iso) {
+    var d = new Date(String(iso || '') + 'T12:00:00+05:30');
+    return isNaN(d) ? '-' : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + shortDate(iso);
+  }
+
+  function renderOptions() {
+    var d = state.optionCall;
+    if (!d) {
+      signalGrid.innerHTML = state.optionError && !state.optionLoading ? errorPanel(state.optionError, 'option-refresh')
+        : loadingPanel('Reading NIFTY and the option chain');
+      return;
+    }
+    if (!d.available) {
+      signalGrid.innerHTML = '<section class="panel panel--wide notice-panel" role="status"><strong>Option calls are off.</strong><span>' +
+        escapeHtml(d.reason || 'Upstox data is not available.') + '</span><button class="button-link button-link--small" type="button" ' +
+        'data-action="option-refresh">Check again</button></section>';
+      return;
+    }
+    signalGrid.innerHTML = renderOptionHeader(d) + (d.call ? renderOptionCard(d) : renderOptionWait(d)) + renderTrackRecord('OPTION');
+  }
+
+  function renderOptionHeader(d) {
+    var n = d.nifty || {};
+    var st = d.marketStatus || {};
+    var facts = [
+      n.ltp != null ? 'NIFTY 50 ' + formatPrice(n.ltp) + (n.changePct != null ? ' (' + formatChange(n.changePct) + ')' : '') : '',
+      d.expiry ? 'Next expiry ' + weekdayDate(d.expiry) + ', lot ' + (d.lotSize || '-') : 'No upcoming expiry in the Upstox contract list',
+      'Market: ' + (st.label || '-'),
+      'Upstox data, updated ' + (d.generatedAt || '-') + (d.lastCandleTime ? ' (last candle ' + d.lastCandleTime + ')' : '')
+    ].filter(Boolean).map(escapeHtml).join(' · ');
+    return '<section class="panel panel--wide ipo-header option-header"><div><h3>NIFTY option calls <span class="chip chip--warn">Only you</span></h3>' +
+      '<p>' + facts + '</p>' +
+      '<p>The NIFTY intraday signal turned into an option buy: BUY means buy the at-the-money call (CE), SELL means buy the at-the-money put (PE). ' +
+      'It never sells options. Square off the same day by 15:15. You place the order in Upstox yourself. ' +
+      'SEBI found about 9 in 10 individual F&amp;O traders lost money in FY25, so keep the size small.</p>' +
+      (state.optionError ? '<p class="panel-note panel-note--warn">Last refresh failed: ' + escapeHtml(state.optionError) + ' Showing the earlier reading.</p>' : '') +
+      '</div><div class="panel-actions"><button class="button-link" type="button" data-action="option-refresh"' + (state.optionLoading ? ' disabled' : '') +
+      '><i data-lucide="refresh-cw" aria-hidden="true"></i>Refresh</button></div></section>';
+  }
+
+  function renderOptionCard(d) {
+    var c = d.call;
+    var n = c.index || {};
+    var tone = c.kind === 'CE' ? 'buy' : 'sell';
+    var plan = userPlan();
+    var size = TC.sizePosition({ plan: plan, entry: c.premium, stop: c.stop, side: 'BUY', segment: 'options', lotSize: c.lotSize });
+    var lotsText = size.ok ? (size.lots || 0) + ' lot' + (size.lots === 1 ? '' : 's') : '-';
+    var rr = c.target > c.premium ? TC.rrAfterCosts({ plan: plan, entry: c.premium, stop: c.stop, target: c.target,
+      qty: size.ok && size.qty ? size.qty : c.lotSize, side: 'BUY', segment: 'options' }) : null;
+    var days = c.daysToExpiry != null ? c.daysToExpiry + ' day' + (c.daysToExpiry === 1 ? '' : 's') + ' to expiry' : '';
+    var quote = c.bid != null && c.ask != null ? 'Bid ' + formatNumber(c.bid, 2) + ' / ask ' + formatNumber(c.ask, 2) : '';
+    var notes = [];
+    if (c.preview) {
+      notes.push('<p class="panel-note panel-note--warn">Preview only: ' + escapeHtml((d.marketStatus || {}).label || 'the market is not open') +
+        '. Calls count from 09:15 to 14:30 on a trading day; this is what the latest data would say, and it is not logged.</p>');
+    }
+    if (size.ok && size.qty === 0) {
+      notes.push('<p class="panel-note panel-note--warn">' + escapeHtml(size.notes.join(' ')) + ' Your plan: ' +
+        escapeHtml(TC.inr(plan.capital, 0)) + ' capital, ' + escapeHtml(plan.riskPct) + '% risk a trade (Account &gt; Trading plan).</p>');
+    }
+    var reasons = (c.reasons || []).slice(0, 4).map(escapeHtml).join(' <span aria-hidden="true">&middot;</span> ');
+    var warnings = (c.warnings || []).map(function (w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('');
+    var meta = [
+      'Lot ' + c.lotSize + ' · 1 lot costs ' + TC.inr(c.lotCost, 0),
+      'Risk a lot ' + TC.inr(c.perLotRisk, 0),
+      'Your size ' + lotsText + (size.ok && size.qty ? ' (' + size.qty + ' qty)' : ''),
+      rr ? 'After costs 1:' + formatNumber(rr.rNet, 1) : '',
+      'Delta ' + formatNumber(c.delta, 2) + ' · IV ' + formatNumber(c.ivPct, 1) + '%',
+      c.thetaPerDay != null ? 'Time decay ' + formatSignedRupees(c.thetaPerDay * c.lotSize) + ' a day a lot' : ''
+    ].filter(Boolean).map(function (m) { return '<span>' + escapeHtml(m) + '</span>'; }).join('');
+    return '<article class="signal-card signal-card--' + tone + ' option-card">' +
+      '<header class="signal-card__head"><div><span class="signal-label signal-label--' + tone + '">' + escapeHtml(c.signal + (c.strong ? ' · strong' : '')) +
+      '</span><h2>' + escapeHtml(c.contract) + '</h2><p>' + escapeHtml('Expiry ' + weekdayDate(c.expiry) + (days ? ' · ' + days : '')) + '</p></div>' +
+      '<div class="score"><strong>' + escapeHtml(n.score == null ? '-' : n.score) + '</strong><span>NIFTY score</span></div></header>' +
+      '<div class="price-row"><strong>' + formatPrice(c.premium) + '</strong><span>' + escapeHtml(quote) + '</span></div>' +
+      '<dl class="trade-levels"><div><dt>Buy near</dt><dd>' + formatPrice(c.premium) + '</dd></div><div><dt>Stop loss</dt><dd>' + formatPrice(c.stop) +
+      '</dd></div><div><dt>Target</dt><dd>' + formatPrice(c.target) + '</dd></div><div><dt>R:R</dt><dd>1:' + formatNumber(c.riskReward, 1) + '</dd></div></dl>' +
+      '<div class="signal-meta">' + meta + '</div>' +
+      '<p class="option-nifty">From NIFTY ' + escapeHtml(n.signal || '') + ' at ' + formatPrice(n.ltp) + ': NIFTY stop ' + formatPrice(n.stop) +
+      ', target ' + formatPrice(n.target) + '. The premium levels are what the option should be worth there. Exit by ' + escapeHtml(c.squareOff || '15:15') +
+      ' whatever happens.</p>' + notes.join('') +
+      (reasons ? '<p class="reasons">' + reasons + '</p>' : '') + (warnings ? '<ul class="warnings">' + warnings + '</ul>' : '') +
+      (!c.preview ? '<p class="option-logged"><i data-lucide="check" aria-hidden="true"></i>The first ' + escapeHtml(c.kind) +
+        ' call of the day is logged for the track record, at its premium then.</p>' : '') +
+      '</article>';
+  }
+
+  function renderOptionWait(d) {
+    var n = d.nifty || {};
+    var why = !d.expiry ? 'No upcoming NIFTY expiry was found, so no contract can be picked.'
+      : 'NIFTY is ' + (n.signal || 'not readable') + (n.score != null ? ' (score ' + n.score + ')' : '') +
+        '. A call appears when the NIFTY intraday signal turns BUY (buy the ATM call) or SELL (buy the ATM put).';
+    var reasons = (n.reasons || []).slice(0, 4).map(escapeHtml).join(' <span aria-hidden="true">&middot;</span> ');
+    var warnings = (n.warnings || []).map(function (w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('');
+    return '<article class="signal-card signal-card--wait option-card">' +
+      '<header class="signal-card__head"><div><span class="signal-label signal-label--wait">' + escapeHtml(n.signal || 'WAIT') +
+      '</span><h2>No option call right now</h2><p>NIFTY 50</p></div>' +
+      '<div class="score"><strong>' + escapeHtml(n.score == null ? '-' : n.score) + '</strong><span>NIFTY score</span></div></header>' +
+      '<p class="option-nifty">' + escapeHtml(why) + '</p>' +
+      (reasons ? '<p class="reasons">' + reasons + '</p>' : '') + (warnings ? '<ul class="warnings">' + warnings + '</ul>' : '') +
+      '</article>';
+  }
+
+  // ---------------------------------------------------------------------
   // IPOs: open / upcoming board (public) and my applications (private)
   // ---------------------------------------------------------------------
 
@@ -2607,6 +2785,7 @@
       case 'refresh-trades': loadTrades({ refreshPrices: true }); break;
       case 'retry-trades': loadTrades(); break;
       case 'retry-stocks': loadStocks(); break;
+      case 'option-refresh': loadOptionCall(true); break;
       case 'enable-push': withBusy(target, enablePush); break;
       case 'disable-push': withBusy(target, disablePush); break;
       case 'test-alert': withBusy(target, sendTestAlert); break;
@@ -3013,9 +3192,13 @@
 
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible' && state.mode === 'TRADES') loadTrades({ silent: true });
+    if (document.visibilityState === 'visible' && state.mode === 'OPTIONS' && optionCallStale()) loadOptionCall(false);
   });
 
-  refreshButton.addEventListener('click', function () { load(true); });
+  refreshButton.addEventListener('click', function () {
+    if (state.mode === 'OPTIONS') loadOptionCall(true);
+    else load(true);
+  });
   updateIndiaTime();
   window.setInterval(updateIndiaTime, 1000);
   refreshIcons();

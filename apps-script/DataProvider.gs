@@ -926,11 +926,9 @@ var UpstoxProvider_ = {
           return null;
         }
         const encodedKey = encodeURIComponent(key);
-        return {
-          symbol: s,
-          request: {
-            url: 'https://api.upstox.com/v3/historical-candle/' + encodedKey +
-                 '/minutes/' + interval + '/' + toDate + '/' + fromDate,
+        const get = function (url) {
+          return {
+            url: url,
             method: 'get',
             muteHttpExceptions: true,
             headers: {
@@ -938,19 +936,31 @@ var UpstoxProvider_ = {
               'Accept': 'application/json',
               'Content-Type': 'application/json'
             }
-          }
+          };
+        };
+        // Two requests a stock: the past days, and today's session from the
+        // intraday API (Upstox's docs do not say the historical API includes
+        // the current day). parse() merges them on the candle time.
+        return {
+          symbol: s,
+          request: get('https://api.upstox.com/v3/historical-candle/' + encodedKey +
+                       '/minutes/' + interval + '/' + toDate + '/' + fromDate),
+          today: get('https://api.upstox.com/v3/historical-candle/intraday/' + encodedKey +
+                     '/minutes/' + interval)
         };
       });
 
       const usable = requestPairs.filter(function (pair) { return !!pair; });
       if (!usable.length) continue;
-      const requests = usable.map(function (pair) { return pair.request; });
+      const requests = [];
+      usable.forEach(function (pair) { requests.push(pair.request, pair.today); });
+      const responses = UrlFetchApp.fetchAll(requests);
       let unauthorised = 0;
-      UrlFetchApp.fetchAll(requests).forEach(function (resp, k) {
-        const symbol = usable[k].symbol;
-        const code = resp.getResponseCode();
+      usable.forEach(function (pair, k) {
+        const past = responses[2 * k];
+        const code = past.getResponseCode();
         if (code === 401 || code === 403) unauthorised++;
-        out[symbol] = UpstoxProvider_.parse(symbol, resp);
+        out[pair.symbol] = UpstoxProvider_.parse(pair.symbol, past, responses[2 * k + 1]);
       });
       if (unauthorised && unauthorised === usable.length) {
         // The token has expired or was revoked: every request was refused.
@@ -963,7 +973,8 @@ var UpstoxProvider_ = {
     return out;
   },
 
-  parse: function (symbol, resp) {
+  /** resp: the historical candles; todayResp (optional): the intraday API's candles for today. */
+  parse: function (symbol, resp, todayResp) {
     try {
       if (resp.getResponseCode() !== 200) {
         const body = safeJson_(resp.getContentText());
@@ -973,13 +984,10 @@ var UpstoxProvider_ = {
                  error: 'HTTP ' + resp.getResponseCode() +
                    (detail ? ' - ' + detail : ''), bars: [] };
       }
-      const d = JSON.parse(resp.getContentText());
-      const candles = (d.data && d.data.candles) || [];
-      // Upstox returns newest-first: [ts, o, h, l, c, v, oi]
-      const bars = candles.slice().reverse().map(function (c) {
-        return { t: new Date(c[0]), o: c[1], h: c[2], l: c[3],
-                 c: c[4], v: c[5] || 0 };
-      });
+      let bars = upstoxCandleBars_(safeJson_(resp.getContentText()));
+      if (todayResp && todayResp.getResponseCode() === 200) {
+        bars = mergeBars_(bars, upstoxCandleBars_(safeJson_(todayResp.getContentText())));
+      }
       if (!bars.length) return { symbol: symbol, ok: false,
                                  error: 'no candles', bars: [] };
       return { symbol: symbol, ok: true, ltp: bars[bars.length - 1].c,
@@ -989,6 +997,23 @@ var UpstoxProvider_ = {
     }
   }
 };
+
+/** Upstox candle JSON (newest first: [ts, o, h, l, c, v, oi]) to bars, oldest first. */
+function upstoxCandleBars_(json) {
+  const candles = (json && json.data && json.data.candles) || [];
+  return candles.map(function (c) {
+    return { t: new Date(c[0]), o: c[1], h: c[2], l: c[3], c: c[4], v: c[5] || 0 };
+  }).filter(function (b) { return !isNaN(b.t.getTime()); })
+    .sort(function (a, b) { return a.t - b.t; });
+}
+
+/** Two bar lists merged on the candle time (the second wins a tie), oldest first. */
+function mergeBars_(a, b) {
+  const byTime = {};
+  (a || []).concat(b || []).forEach(function (bar) { byTime[bar.t.getTime()] = bar; });
+  return Object.keys(byTime).map(Number).sort(function (x, y) { return x - y; })
+    .map(function (t) { return byTime[t]; });
+}
 
 /** Short fingerprint of a token, so "this token was rejected" is stored without the token itself. */
 function upstoxTokenTag_(token) {

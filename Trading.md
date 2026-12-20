@@ -662,3 +662,46 @@ entries. Full numbers are in the README.
 - Tests updated for the new exit; both suites pass.
 - Deployed: Apps Script version 49 on the NexTrade deployment; hosting
   `nextrade-in` redeployed. Checked live with a throwaway account (deleted).
+
+## NIFTY option calls (owner only)
+
+A new **NIFTY options** tab, visible only to the owner, turns the NIFTY
+intraday signal into an option buy: BUY or STRONG BUY means buy the
+at-the-money call (CE), SELL or STRONG SELL means buy the at-the-money put
+(PE). It shows buy calls only (no option selling, chain screen or orders).
+It uses the owner's Upstox token. Details and the backtest are in the README
+("NIFTY option calls").
+
+- New `Options.gs`: Black-Scholes price, delta, theta and implied vol;
+  expiry (the nearest one after today), ATM strike, premium stop and target
+  (the live premium plus the model's change at NIFTY's own stop and target),
+  Upstox option chain and contract list, the API action `optionCall` (owner
+  only, cached a minute) and logging of the first CE and first PE call of
+  each day (`signalLog/O_<date>_<CE|PE>`).
+- `Scanner.gs`: `analyseSymbol(..., { index: true })` scores an index
+  without the volume part (the other six parts scaled to 100);
+  `analyseMarket` accepts NIFTY bars it is given. `Config.gs`:
+  `CONFIG.OPTIONS`.
+- `SignalLog.gs`: option calls are scored like an intraday buy on the
+  option's own 5-minute prices. `signalRecord` hides them from other
+  accounts. `AppApi.gs`: `optionCall` route; `signalRecord` gets the user.
+- `DataProvider.gs`: the Upstox stock feed now also calls the intraday
+  candle API and merges it into the historical bars (`mergeBars_`), because
+  Upstox does not say the historical API includes today.
+- `trade-check.js`: an options segment (STT 0.15 % of the sell premium, NSE
+  0.03553 %, stamp 0.003 %, ₹20 an order) and whole-lot sizing (`lotSize`),
+  checked against the skills' `charges.py` and `risk.py`.
+- Website: the NIFTY options tab (call card with premium, bid / ask, stop,
+  target, lot cost, risk a lot, lots for the user's plan, R:R after costs,
+  delta, IV, time decay; a preview outside 09:15-14:30; a "no call" card; the
+  option track record and the backtest note).
+- New `tools/backtest/options-replay.js`: replays the real code on 60 sessions
+  with modelled premiums. 78 calls, 46 % won, +0.21 R a call after charges
+  (t = 1.4); random entries +0.14 R, so the edge is not proven.
+- Tests: option maths, the API (owner only, preview, caching, logging,
+  scoring), the Upstox merge, option charges and lot sizing in the golden
+  fixture; both suites pass.
+- Deployed: Apps Script version 50 on the NexTrade deployment; hosting
+  `nextrade-in` redeployed. Checked live with a throwaway account: the option
+  call is refused and no option rows are returned (account deleted). The live
+  Upstox option chain still needs a check in market hours.

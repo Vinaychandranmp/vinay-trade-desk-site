@@ -31,29 +31,32 @@
   var RATES_AS_OF = '2026-10-31';
   var EPS = 0.005;   // half a paisa: anything smaller is a breakeven
 
-  // Statutory and exchange charges (fractions of turnover), cash equity only.
+  // Statutory and exchange charges (fractions of turnover). Options apply to
+  // PREMIUM turnover: buy and sell are premiums per unit, qty is lots x lot size.
+  // STT on options sold rose from 0.10% to 0.15% of premium on 1 Apr 2026.
   var STT = {
     delivery: { buy: 0.001, sell: 0.001 },
-    intraday: { buy: 0.0, sell: 0.00025 }
+    intraday: { buy: 0.0, sell: 0.00025 },
+    options: { buy: 0.0, sell: 0.0015 }
   };
   var EXCHANGE_TXN = {
-    NSE: { delivery: 0.0000307, intraday: 0.0000307 },
-    BSE: { delivery: 0.0000375, intraday: 0.0000375 }
+    NSE: { delivery: 0.0000307, intraday: 0.0000307, options: 0.0003553 },
+    BSE: { delivery: 0.0000375, intraday: 0.0000375, options: 0.000325 }
   };
   var SEBI_FEE = 10 / 1e7;        // Rs 10 per crore of turnover
   var IPFT_NSE = 0.01 / 1e7;      // Rs 0.01 per crore (NSE Investor Protection Fund Trust)
   var GST = 0.18;                 // on brokerage + exchange txn + SEBI fee + IPFT (+ DP charge)
-  var STAMP = { delivery: 0.00015, intraday: 0.00003 };   // buy side only
+  var STAMP = { delivery: 0.00015, intraday: 0.00003, options: 0.00003 };   // buy side only
   var SEBI_BROKERAGE_CAP_CASH = 0.025;                     // 2.5% of contract value
 
   // Broker pricing per executed order (pct of order value, cap/min in Rs, or flat Rs).
   // dp: depository charge per scrip per delivery-sell day, before GST.
   var BROKERS = {
-    upstox:   { name: 'Upstox', delivery: { flat: 20 }, intraday: { pct: 0.001, cap: 20 }, dp: 20.0 },
-    zerodha:  { name: 'Zerodha', delivery: { pct: 0 }, intraday: { pct: 0.0003, cap: 20 }, dp: 13.0 },
-    groww:    { name: 'Groww', delivery: { pct: 0.001, cap: 20, min: 5 }, intraday: { pct: 0.001, cap: 20, min: 5 }, dp: 20.0 },
-    angelone: { name: 'Angel One', delivery: { pct: 0.001, cap: 20, min: 5 }, intraday: { pct: 0.001, cap: 20, min: 5 }, dp: 20.0 },
-    dhan:     { name: 'Dhan', delivery: { pct: 0 }, intraday: { pct: 0.0003, cap: 20 }, dp: 12.5 }
+    upstox:   { name: 'Upstox', delivery: { flat: 20 }, intraday: { pct: 0.001, cap: 20 }, options: { flat: 20 }, dp: 20.0 },
+    zerodha:  { name: 'Zerodha', delivery: { pct: 0 }, intraday: { pct: 0.0003, cap: 20 }, options: { flat: 20 }, dp: 13.0 },
+    groww:    { name: 'Groww', delivery: { pct: 0.001, cap: 20, min: 5 }, intraday: { pct: 0.001, cap: 20, min: 5 }, options: { flat: 20 }, dp: 20.0 },
+    angelone: { name: 'Angel One', delivery: { pct: 0.001, cap: 20, min: 5 }, intraday: { pct: 0.001, cap: 20, min: 5 }, options: { flat: 20 }, dp: 20.0 },
+    dhan:     { name: 'Dhan', delivery: { pct: 0 }, intraday: { pct: 0.0003, cap: 20 }, options: { flat: 20 }, dp: 12.5 }
   };
 
   var DEFAULT_PLAN = {
@@ -97,7 +100,10 @@
     return out;
   }
 
-  function segmentOf(type) { return String(type || '').toUpperCase() === 'SWING' ? 'delivery' : 'intraday'; }
+  function segmentOf(type) {
+    var t = String(type || '').toUpperCase();
+    return t === 'SWING' ? 'delivery' : t === 'OPTION' || t === 'OPTIONS' ? 'options' : 'intraday';
+  }
 
   // ---------------------------------------------------------------- charges
 
@@ -119,7 +125,7 @@
    * charges.py calculate(). Pass buy=0 or sell=0 to price one leg.
    */
   function charges(segment, buy, sell, qty, brokerKey, exchange) {
-    if (!STT[segment]) throw new Error('segment must be delivery or intraday');
+    if (!STT[segment]) throw new Error('segment must be delivery, intraday or options');
     var ex = String(exchange || 'NSE').toUpperCase();
     if (!EXCHANGE_TXN[ex]) throw new Error('exchange must be NSE or BSE');
     var key = BROKERS[brokerKey] ? brokerKey : 'upstox';
@@ -193,7 +199,8 @@
    * charges included, stays inside the risk budget, and whose value stays
    * inside the single-stock allocation cap. Intraday leverage lets the
    * position outgrow the cash, so (as risk.py does) the risk budget is divided
-   * by the leverage as a safety haircut.
+   * by the leverage as a safety haircut. o.lotSize (options) sizes in whole
+   * lots: qty is then a multiple of the lot size.
    */
   function sizePosition(o) {
     var p = plan(o.plan);
@@ -219,21 +226,23 @@
       notes.push('Risk capped at ' + inr(budget, 0) + ' so a stop-out cannot breach a loss limit.');
     }
     var perUnit = Math.abs(entry - stop);
+    var lot = Math.max(1, Math.round(num(o.lotSize) || 1));
     var allocCap = p.capital * p.maxAllocPct / 100 * lev;
-    var maxByAlloc = Math.floor(allocCap / entry);
-    var hi = Math.min(maxByAlloc, Math.floor(budget / perUnit));
+    var maxByAlloc = Math.floor(allocCap / (entry * lot));          // in lots (shares when lot = 1)
+    var hi = Math.min(maxByAlloc, Math.floor(budget / (perUnit * lot)));
     var lo = 0;
     while (lo < hi) {
       var mid = Math.ceil((lo + hi) / 2);
-      if (lossAtStop(side, segment, entry, stop, mid, p.broker) <= budget + EPS) lo = mid; else hi = mid - 1;
+      if (lossAtStop(side, segment, entry, stop, mid * lot, p.broker) <= budget + EPS) lo = mid; else hi = mid - 1;
     }
-    var qty = Math.max(0, lo);
-    if (qty > 0 && qty === maxByAlloc && lossAtStop(side, segment, entry, stop, qty + 1, p.broker) <= budget + EPS) {
+    var units = Math.max(0, lo);
+    var qty = units * lot;
+    if (units > 0 && units === maxByAlloc && lossAtStop(side, segment, entry, stop, (units + 1) * lot, p.broker) <= budget + EPS) {
       limitedBy = 'allocation';
-      notes.push('Capped by your ' + p.maxAllocPct + '% single-stock limit.');
+      notes.push('Capped by your ' + p.maxAllocPct + '% single-' + (lot > 1 ? 'position' : 'stock') + ' limit.');
     }
     if (qty === 0) {
-      notes.push('Even 1 share risks ' + inr(lossAtStop(side, segment, entry, stop, 1, p.broker)) +
+      notes.push('Even 1 ' + (lot > 1 ? 'lot (' + lot + ')' : 'share') + ' risks ' + inr(lossAtStop(side, segment, entry, stop, lot, p.broker)) +
         ', more than the ' + inr(budget, 0) + ' budget. Skip it or tighten the stop.');
     }
     var positionValue = qty * entry;
@@ -246,7 +255,7 @@
         (gapLoss / p.capital * 100).toFixed(2) + '% of capital). Stop orders fill at the open after a gap.');
     }
     return {
-      ok: true, side: side, segment: segment, qty: qty, entry: entry, stop: stop,
+      ok: true, side: side, segment: segment, qty: qty, lots: lot > 1 ? units : null, lotSize: lot, entry: entry, stop: stop,
       budget: budget, riskAmount: risk, riskPctOfCapital: risk / p.capital * 100,
       positionValue: positionValue, capitalNeeded: positionValue / lev,
       allocationPct: positionValue / p.capital * 100, limitedBy: limitedBy,

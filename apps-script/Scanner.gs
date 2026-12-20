@@ -134,8 +134,9 @@ function runScan(persist, options) {
 // Market context
 // =====================================================================
 
-function analyseMarket() {
-  const nifty = fetchIndex(CONFIG.INDEX.NIFTY);
+/** nifty: optional { intraday, daily } already fetched (the option call passes Upstox bars). */
+function analyseMarket(nifty) {
+  nifty = nifty || fetchIndex(CONFIG.INDEX.NIFTY);
 
   if (!nifty.intraday || !nifty.intraday.ok) {
     return { ok: false, bias: 'UNKNOWN', strength: 0,
@@ -253,7 +254,13 @@ function computeIndicators(bars, day, ltpOverride, light) {
   return ind;
 }
 
-function analyseSymbol(symbol, name, intra, day, market) {
+/**
+ * opts.index: the bars are an index (NIFTY), which trades no volume of its
+ * own. Its 15 volume points can never be earned, so the score is the other
+ * six components rescaled from 85 to 100, and there is no thin-volume warning.
+ */
+function analyseSymbol(symbol, name, intra, day, market, opts) {
+  const isIndex = !!(opts && opts.index);
   day = intradayDaily_(day);
   const bars = intra.bars;
   if (bars.length < CONFIG.MIN_INTRADAY_BARS) return null;
@@ -283,14 +290,15 @@ function analyseSymbol(symbol, name, intra, day, market) {
   // setup with a 0.8 R:R is not a trade.
   const rrPoints = scoreRiskReward(levels.riskReward);
   dominant.components.riskReward = rrPoints;
-  const total = clamp_(
-    dominant.components.trend +
+  if (isIndex) dominant.components.volume = 0;
+  const raw = dominant.components.trend +
     dominant.components.momentum +
     dominant.components.volume +
     dominant.components.breakout +
     dominant.components.market +
     dominant.components.priceAction +
-    rrPoints, 0, 100);
+    rrPoints;
+  const total = clamp_(isIndex ? raw * 100 / 85 : raw, 0, 100);
 
   // ----- timing ------------------------------------------------------
   const profile = buildTimeProfile(bars);
@@ -302,8 +310,8 @@ function analyseSymbol(symbol, name, intra, day, market) {
   const exitWindow = computeExitWindow(entryWindow, holding);
 
   // ----- signal ------------------------------------------------------
-  const signal = decideSignal(total, direction, levels, ind, market, avgVol,
-                              holding);
+  const signal = decideSignal(total, direction, levels, ind, market,
+                              isIndex ? Infinity : avgVol, holding);
   const provider = providerStatus_();
   const lastBar = bars[bars.length - 1];
 
@@ -384,10 +392,11 @@ function analyseSymbol(symbol, name, intra, day, market) {
 // score, which showed no edge on ten years of NSE data. The rule:
 //   BUY   a daily close above the highest high of the previous 20 sessions;
 //         buy at the next open (or near the close).
-//   SELL  a daily close below the lowest low of the previous 20 sessions;
-//         sell at the next open. A stop 2 x ATR(14) under the fill also
-//         rests in the market from the first day.
-// No target and no time limit: it won about one trade in three in the test
+//   SELL  a daily close below the lowest low of the previous 63 sessions
+//         (the 3-month low, CONFIG.SWING_RULE.EXIT_N); sell at the next open.
+//         A stop 2 x ATR(14) under the fill also rests in the market from
+//         the first day.
+// No target and no time limit: it won about one trade in four in the test
 // and relies on the winners running. Cash-market shorts cannot be held
 // overnight, so a SWING SELL means "sell if you hold it", never "short it".
 

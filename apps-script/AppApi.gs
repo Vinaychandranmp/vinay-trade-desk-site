@@ -67,7 +67,8 @@ function runAppAction_(action, body, ctx) {
     case 'registerPush':    return api_registerPush_(ctx, body);
     case 'unregisterPush':  return api_unregisterPush_(ctx, body);
     case 'testAlert':       return api_testAlert_(ctx);
-    case 'signalRecord':    return api_signalRecord_();
+    case 'signalRecord':    return api_signalRecord_(ctx);
+    case 'optionCall':      return api_optionCall_(ctx, body);
     default:
       return { ok: false, code: 'BAD_REQUEST', error: 'Unknown action: ' + action };
   }

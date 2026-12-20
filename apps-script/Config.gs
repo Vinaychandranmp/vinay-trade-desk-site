@@ -134,6 +134,15 @@ var CONFIG = {
     WATCH_PCT: 3    // WATCH when within this % under the 20-day high
   },
 
+  // NIFTY option buy calls (Options.gs), owner only, Upstox data
+  OPTIONS: {
+    UNDERLYING: 'NIFTY',
+    UNDERLYING_KEY: 'NSE_INDEX|Nifty 50',
+    STRIKE_STEP: 50,
+    LOT_SIZE: 65,       // fallback only: the live lot size comes from Upstox's contract list
+    RATE: 0.06          // risk-free rate for Black-Scholes repricing
+  },
+
   // Liquidity filter — skip illiquid counters
   MIN_AVG_VOLUME: 50000,
   MIN_PRICE: 20,

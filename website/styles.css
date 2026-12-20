@@ -258,6 +258,13 @@ a.button-primary, a.button-link { text-decoration: none; }
 .ipo-header { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .ipo-header p { margin-top: 4px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .ipo-header .panel-note--warn { margin-top: 8px; }
+
+/* ---------- NIFTY option calls (owner only) ---------- */
+.option-header h3 .chip { margin-left: 6px; vertical-align: middle; }
+.option-nifty { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.option-card .panel-note--warn { margin-top: 10px; font-size: 12px; line-height: 1.45; }
+.option-logged { margin: 12px 0 0; display: flex; align-items: center; gap: 6px; color: #126442; font-size: 11.5px; }
+.option-logged svg { width: 14px; height: 14px; flex: none; }
 .ipo-card--closed { border-left-color: #b0bccf; }
 .ipo-subs { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
 .ipo-subs span { padding: 4px 7px; border: 1px solid #d8dfeb; border-radius: 4px; background: #f4f6fb; color: var(--muted); font-size: 11px; }

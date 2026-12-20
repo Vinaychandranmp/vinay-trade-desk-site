@@ -36,10 +36,11 @@ golden.breakeven.forEach(g => {
 golden.sizing.forEach(g => {
   const r = TC.sizePosition({
     plan: { capital: g.capital, riskPct: g.riskPct, maxAllocPct: g.maxAllocPct, leverage: g.leverage, broker: g.broker },
-    entry: g.entry, stop: g.stop, segment: g.segment
+    entry: g.entry, stop: g.stop, segment: g.segment, lotSize: g.lotSize
   });
   assert.ok(r.ok, JSON.stringify(r));
   assert.strictEqual(r.qty, g.qty, 'size ' + JSON.stringify(g));
+  if (g.lotSize) assert.strictEqual(r.lots, g.lots, 'whole lots ' + JSON.stringify(g));
   assert.ok(r.riskAmount <= g.capital * g.riskPct / (g.segment === 'intraday' ? g.leverage : 1) / 100 + 0.005, 'risk inside budget');
 });
 assert.strictEqual(TC.sizePosition({ entry: 100, stop: 102, segment: 'delivery' }).ok, false, 'no delivery shorts');
@@ -47,6 +48,12 @@ assert.match(TC.sizePosition({ entry: 100, stop: 100 }).error, /entry and a stop
 const tiny = TC.sizePosition({ plan: { capital: 5000, riskPct: 0.5 }, entry: 2450, stop: 2380, segment: 'delivery' });
 assert.strictEqual(tiny.qty, 0);
 assert.match(tiny.notes.join(' '), /Even 1 share risks/);
+// Options: premium turnover, whole lots.
+assert.strictEqual(TC.segmentOf('OPTION'), 'options');
+const oneLot = TC.sizePosition({ plan: { capital: 100000, riskPct: 1, broker: 'upstox' }, entry: 110, stop: 80, segment: 'options', lotSize: 65 });
+assert.strictEqual(oneLot.qty, 0);
+assert.match(oneLot.notes.join(' '), /Even 1 lot \(65\) risks/);
+assert.throws(() => TC.charges('futures', 100, 101, 1, 'upstox'), /delivery, intraday or options/);
 
 // ---- discipline.py breaker() ----
 golden.breaker.forEach(g => {

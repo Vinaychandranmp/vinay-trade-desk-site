@@ -1037,6 +1037,235 @@ assert.ok(!Object.keys(cacheStore).some(k => /^sym_v3_cfg_[A-Z0-9&-]+$/.test(k) 
   if (hadEternal) G.fsSet_('users/uAlice/stocks/ETERNAL', hadEternal.data); else G.fsDelete_('users/uAlice/stocks/ETERNAL');
 }
 
+// ---------------- NIFTY option calls (Options.gs, owner only) ----------------
+{
+  // Black-Scholes matches the fno-options-analysis skill's options.py bs() (r 6%, no dividend).
+  [[23050, 23200, 3 / 365, 0.14, 'CE', 60.597, 0.32066, -18.6571], [23050, 23200, 3 / 365, 0.14, 'PE', 199.1587, -0.67934, -14.8453],
+   [24206.9, 24050, 0.5 / 365, 0.12, 'CE', 162.1436, 0.93121, -17.9222], [24000, 24350, 6 / 365, 0.2, 'PE', 443.6176, -0.69614, -15.1148]]
+    .forEach(([s, k, t, iv, kind, price, delta, theta]) => {
+      const b = G.optBs_(s, k, t, iv, kind);
+      assert.ok(Math.abs(b.price - price) < 5e-4 && Math.abs(b.delta - delta) < 5e-5 && Math.abs(b.theta - theta) < 5e-4,
+        kind + ' ' + k + ': ' + JSON.stringify(b));
+    });
+  assert.ok(Math.abs(G.optImpliedVol_(G.optBs_(24100, 24200, 2 / 365, 0.135, 'CE').price, 24100, 24200, 2 / 365, 'CE') - 0.135) < 1e-6);
+  assert.strictEqual(G.optBs_(24300, 24200, 0, 0.13, 'CE').price, 100, 'expired: intrinsic value');
+  assert.strictEqual(Math.round(G.optYears_('2026-12-22', Date.parse('2026-12-22T09:30:00+05:30')) * 365 * 24), 6, 'hours to 15:30 on expiry day');
+  assert.strictEqual(G.optPickExpiry_(['2026-12-22', '2026-12-29'], '2026-12-22'), '2026-12-29', 'never trades expiry day itself');
+  assert.strictEqual(G.optPickExpiry_(['2026-12-22', '2026-12-29'], '2026-12-21'), '2026-12-22');
+  assert.strictEqual(G.optPickExpiry_(['2026-12-22'], '2026-12-23'), null);
+  assert.deepStrictEqual([G.optAtmStrike_(24224.9), G.optAtmStrike_(24225.1), G.optTick_(12.3456)], [24200, 24250, 12.35]);
+
+  // NIFTY's call becomes an option buy; premium stop and target are NIFTY's levels repriced.
+  const now = Date.parse('2026-12-21T10:00:00+05:30');
+  const idx = { signal: 'BUY', direction: 'LONG', ltp: 24200, entry: 24200, stopLoss: 24120, target: 24360, score: 72, riskReward: 2,
+    reasons: ['Above VWAP'], warnings: [] };
+  const leg = { kind: 'CE', strike: 24200, expiry: '2026-12-29', ltp: 150, iv: 0.13, lotSize: 65, spot: 24200, instrumentKey: 'NSE_FO|1' };
+  let c = G.optCallFromIndex_(idx, leg, now);
+  const yrs = G.optYears_('2026-12-29', now);
+  const model = s => G.optBs_(s, 24200, yrs, 0.13, 'CE').price;
+  assert.strictEqual(c.signal, 'BUY CE');
+  assert.strictEqual(c.contract, 'NIFTY 24200 CE');
+  assert.strictEqual(c.stop, G.optTick_(150 + model(24120) - model(24200)), 'stop = premium at NIFTY\'s stop');
+  assert.strictEqual(c.target, G.optTick_(150 + model(24360) - model(24200)));
+  assert.ok(c.stop < 150 && c.target > 150 && Math.abs(c.stop * 20 - Math.round(c.stop * 20)) < 1e-9, '5-paise ticks');
+  assert.strictEqual(c.perLotRisk, Math.round((150 - c.stop) * 65 * 100) / 100);
+  assert.ok(!c.warnings.some(w => /Expires/.test(w)), 'a week left: no expiry warning');
+  c = G.optCallFromIndex_(idx, Object.assign({}, leg, { expiry: '2026-12-22' }), now);
+  assert.ok(c.warnings.some(w => /Expires/.test(w)), 'expiring tomorrow is flagged');
+  c = G.optCallFromIndex_(Object.assign({}, idx, { signal: 'STRONG SELL', direction: 'SHORT', stopLoss: 24280, target: 24040 }),
+    Object.assign({}, leg, { kind: 'PE' }), now);
+  assert.deepStrictEqual([c.signal, c.strong, c.kind], ['BUY PE', true, 'PE'], 'a NIFTY sell buys a put; never an option sale');
+  assert.ok(c.stop < 150 && c.target > 150);
+  assert.strictEqual(G.optCallFromIndex_(Object.assign({}, idx, { signal: 'WAIT' }), leg, now), null, 'WAIT is not a call');
+  assert.throws(() => G.optCallFromIndex_(idx, Object.assign({}, leg, { kind: 'PE' }), now), /does not match/);
+
+  // Index mode: NIFTY trades no volume, so the score is out of 85 rescaled to 100 and there is no thin-volume warning.
+  const sessionDays = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'];
+  const ibars = [];
+  sessionDays.forEach((d, k) => {
+    for (let i = 0; i < 75; i++) {
+      const p = 24000 + k * 40 + i * 1.2 + (i % 4) * 3;
+      ibars.push({ t: new Date(Date.parse(d + 'T09:15:00+05:30') + i * 300000), o: p - 2, h: p + 4, l: p - 4, c: p + 2, v: 0 });
+    }
+  });
+  const dbars = Array.from({ length: 130 }, (_, i) => ({ t: new Date(Date.parse('2026-06-01T09:15:00+05:30') + i * 86400000),
+    o: 22000 + i * 15, h: 22030 + i * 15, l: 21980 + i * 15, c: 22010 + i * 15, v: 0 }));
+  const intraIn = { ok: true, bars: ibars, ltp: ibars[ibars.length - 1].c, prevClose: ibars[299].c };
+  const mkt = { ok: true, strength: 6, bias: 'BULLISH' };
+  const plain = G.analyseSymbol('NIFTY', 'NIFTY 50', intraIn, { ok: true, bars: dbars }, mkt);
+  const asIndex = G.analyseSymbol('NIFTY', 'NIFTY 50', intraIn, { ok: true, bars: dbars }, mkt, { index: true });
+  assert.strictEqual(asIndex.breakdown.volume, 0);
+  assert.ok(Math.abs(asIndex.score - Math.min(100, plain.score * 100 / 85)) <= 1, plain.score + ' -> ' + asIndex.score);
+  assert.ok(plain.warnings.some(w => /Thin volume/.test(w)) && !asIndex.warnings.some(w => /Thin volume/.test(w)));
+
+  // Upstox candles: past days plus today's session (intraday API), merged on time; the intraday copy wins.
+  const savedFetchAll = UrlFetchApp.fetchAll;
+  const upstoxUrls = [];
+  const candle = b => [new Date(b.t).toISOString(), b.o, b.h, b.l, b.c, b.v || 0, 0];
+  const newestFirst = list => list.slice().reverse().map(candle);
+  const route = {};
+  UrlFetchApp.fetchAll = reqs => reqs.map(r => {
+    upstoxUrls.push(r.url);
+    assert.ok(/^Bearer upstox-/.test(r.headers.Authorization), 'the Upstox token is sent');
+    for (const k of Object.keys(route)) if (r.url.indexOf(k) !== -1) return route[k](r.url);
+    throw new Error('unexpected fetchAll ' + r.url);
+  });
+  const past = [{ t: Date.parse('2026-12-18T15:20:00+05:30'), o: 1, h: 2, l: 1, c: 2 }, { t: Date.parse('2026-12-18T15:25:00+05:30'), o: 2, h: 3, l: 2, c: 3 },
+    { t: Date.parse('2026-12-21T09:15:00+05:30'), o: 3, h: 4, l: 3, c: 3.5 }];
+  const todays = [{ t: Date.parse('2026-12-21T09:15:00+05:30'), o: 3, h: 4, l: 3, c: 3.9 }, { t: Date.parse('2026-12-21T09:20:00+05:30'), o: 3.9, h: 5, l: 3.8, c: 4.5 }];
+  route['/v3/historical-candle/intraday/NSE_EQ%7CTCS/'] = () => response(200, { status: 'success', data: { candles: newestFirst(todays) } });
+  route['/v3/historical-candle/NSE_EQ%7CTCS/'] = () => response(200, { status: 'success', data: { candles: newestFirst(past) } });
+  const savedMap = G.getUpstoxInstrumentMap_;
+  G.getUpstoxInstrumentMap_ = () => ({ TCS: 'NSE_EQ|TCS' });
+  store.UPSTOX_ACCESS_TOKEN = 'upstox-token-opt';
+  let feed = G.UpstoxProvider_.intradayBatch(['TCS']).TCS;
+  assert.ok(feed.ok, JSON.stringify(feed));
+  assert.deepStrictEqual(feed.bars.map(b => b.c), [2, 3, 3.9, 4.5], 'stock feed: yesterday from history, today from the intraday API');
+  assert.strictEqual(feed.ltp, 4.5);
+  assert.strictEqual(upstoxUrls.filter(u => u.indexOf('/intraday/') !== -1).length, 1, 'one intraday request a stock');
+  G.getUpstoxInstrumentMap_ = savedMap;
+
+  // The API, end to end, on faked Upstox data.
+  const today = G.istYmd_(new Date());
+  const ymd = today.replace(/-/g, '');
+  const days5 = [];
+  for (let d = G.ymdAdd_(today, -1); days5.length < 4; d = G.ymdAdd_(d, -1)) if (new Date(d + 'T00:00:00Z').getUTCDay() % 6) days5.unshift(d);
+  days5.push(today);
+  const nbars = [];
+  days5.forEach((d, k) => {
+    const n = d === today ? 30 : 75;
+    for (let i = 0; i < n; i++) {
+      const p = 24100 + k * 20 + i * 0.8;
+      nbars.push({ t: Date.parse(d + 'T09:15:00+05:30') + i * 300000, o: p - 1, h: p + 3, l: p - 3, c: p + 1 });
+    }
+  });
+  const todayStart = nbars.length - 30;
+  route['/v3/historical-candle/intraday/NSE_INDEX%7CNifty%2050/'] = () => response(200, { data: { candles: newestFirst(nbars.slice(todayStart)) } });
+  route['/v3/historical-candle/NSE_INDEX%7CNifty%2050/'] = () => response(200, { data: { candles: newestFirst(nbars.slice(0, todayStart + 3)) } });
+  const E1 = G.ymdAdd_(today, 1), E2 = G.ymdAdd_(today, 8);
+  route['/v2/option/contract?instrument_key=NSE_INDEX%7CNifty%2050'] = () => response(200, { status: 'success', data: [
+    { expiry: today, lot_size: 65, instrument_type: 'CE', strike_price: 24200 }, { expiry: E2, lot_size: 65, instrument_type: 'PE', strike_price: 24200 },
+    { expiry: E1, lot_size: 65, instrument_type: 'CE', strike_price: 24200 }] });
+  const SPOT = 24212.4;
+  route['/v2/option/chain?instrument_key=NSE_INDEX%7CNifty%2050&expiry_date=' + E1] = () => response(200, { status: 'success',
+    data: [24100, 24150, 24200, 24250, 24300].map(k => ({ expiry: E1, strike_price: k, underlying_spot_price: SPOT,
+      call_options: { instrument_key: 'NSE_FO|C' + k, market_data: { ltp: k === 24200 ? 95.5 : 60, bid_price: 95.4, ask_price: 95.6, oi: 1e6 },
+        option_greeks: { delta: 0.52, iv: 12.5 } },
+      put_options: { instrument_key: 'NSE_FO|P' + k, market_data: { ltp: k === 24200 ? 88 : 50, bid_price: 87.9, ask_price: 88.1, oi: 9e5 },
+        option_greeks: { delta: -0.48, iv: 13.1 } } })) });
+  const savedYahoo = G.YahooProvider_.batch;
+  G.YahooProvider_.batch = (syms, interval, range, isIndex) => {
+    assert.deepStrictEqual([syms[0], interval, range, isIndex], ['^NSEI', '1d', '1y', true]);
+    return { '^NSEI': { ok: true, bars: Array.from({ length: 250 }, (_, i) => ({ t: new Date(Date.parse(today + 'T09:15:00+05:30') - (249 - i) * 86400000),
+      o: 23000, h: 23100, l: 22900, c: 23050, v: 0 })) } };
+  };
+  const savedAnalyse = G.analyseSymbol, savedMarket = G.analyseMarket;
+  let seen = null, marketIn = null, forced = { signal: 'BUY', direction: 'LONG' };
+  G.analyseSymbol = (sym, name, intra, day, m, opts) => {
+    const r = savedAnalyse(sym, name, intra, day, m, opts);
+    seen = { sym, intra, day, opts };
+    return Object.assign(r, forced, { stopLoss: r.ltp + (forced.direction === 'LONG' ? -60 : 60), target: r.ltp + (forced.direction === 'LONG' ? 120 : -120) });
+  };
+  G.analyseMarket = n => { marketIn = n; return savedMarket(); };
+  const savedSetting = G.setting;
+  G.setting = (k, d) => (k === 'PROVIDER' ? 'UPSTOX' : savedSetting(k, d));
+  delete store.UPSTOX_TOKEN_REJECTED;
+  const resetOpt = () => ['optcall_v1', 'optmeta_v1', 'optdaily_v1', 'siglog_O_' + ymd + '_CE', 'siglog_O_' + ymd + '_PE']
+    .forEach(k => delete cacheStore[k]);
+  resetOpt();
+  G.fsDelete_('signalLog/O_' + ymd + '_CE');
+  market = { state: 'OPEN', label: 'Live' };
+
+  assert.strictEqual(post(ALICE, { action: 'optionCall' }).code, 'FORBIDDEN', 'owner only');
+  r = post(ADMIN, { action: 'optionCall', refresh: true });
+  assert.ok(r.ok && r.available, JSON.stringify(r));
+  assert.strictEqual(seen.sym, 'NIFTY');
+  assert.strictEqual(seen.opts.index, true, 'NIFTY is scored in index mode');
+  assert.strictEqual(seen.intra.source, 'Upstox', 'live NIFTY bars, not delayed Yahoo ones');
+  assert.strictEqual(seen.intra.bars.length, 4 * 75 + 30, 'five sessions, today merged without duplicates');
+  assert.strictEqual(seen.intra.ltp, nbars[nbars.length - 1].c);
+  assert.strictEqual(seen.intra.prevClose, nbars[todayStart - 1].c);
+  assert.ok(seen.day.bars.length > 200 && G.istYmd_(new Date(seen.day.bars[seen.day.bars.length - 1].t)) === today,
+    'daily bars before today plus today so far');
+  const from3m = G.optMonthsBefore_(today, 3);
+  assert.ok(marketIn.daily.bars.every(b => G.istYmd_(new Date(b.t)) > from3m) && marketIn.daily.bars.length < seen.day.bars.length &&
+    marketIn.intraday === seen.intra, 'the market read uses 3 months of daily bars and the same 5-minute bars');
+  assert.strictEqual(r.session, today);
+  assert.strictEqual(r.expiry, E1, 'nearest expiry after today');
+  assert.strictEqual(r.lotSize, 65);
+  assert.strictEqual(r.call.contract, 'NIFTY 24200 CE');
+  assert.deepStrictEqual([r.call.premium, r.call.ivPct, r.call.delta, r.call.instrumentKey, r.call.preview], [95.5, 12.5, 0.52, 'NSE_FO|C24200', false]);
+  assert.ok(r.call.stop < 95.5 && r.call.target > 95.5);
+  assert.strictEqual(r.logged, true);
+  const logged = G.fsGet_('signalLog/O_' + ymd + '_CE').data;
+  assert.deepStrictEqual([logged.kind, logged.symbol, logged.price, logged.lotSize, logged.expiry, logged.instrumentKey, logged.status],
+    ['OPTION', 'NIFTY 24200 CE', 95.5, 65, E1, 'NSE_FO|C24200', 'OPEN']);
+  const fetched = upstoxUrls.length;
+  assert.deepStrictEqual(post(ADMIN, { action: 'optionCall' }), r, 'cached for a minute');
+  assert.strictEqual(upstoxUrls.length, fetched, 'no new Upstox requests from the cache');
+  const again = post(ADMIN, { action: 'optionCall', refresh: true });
+  assert.ok(!again.logged, 'the first call of the day is the one logged');
+  assert.strictEqual(upstoxUrls.filter(u => u.indexOf('/v2/option/contract') !== -1).length, 1, 'contract list cached');
+
+  forced = { signal: 'SELL', direction: 'SHORT' };
+  r = post(ADMIN, { action: 'optionCall', refresh: true });
+  assert.deepStrictEqual([r.call.signal, r.call.contract, r.call.premium], ['BUY PE', 'NIFTY 24200 PE', 88]);
+  assert.ok(G.fsGet_('signalLog/O_' + ymd + '_PE'), 'the first PE call is logged too');
+
+  forced = { signal: 'WAIT', direction: 'LONG' };
+  const chainCalls = upstoxUrls.filter(u => u.indexOf('/v2/option/chain') !== -1).length;
+  r = post(ADMIN, { action: 'optionCall', refresh: true });
+  assert.deepStrictEqual([r.call, r.nifty.signal], [null, 'WAIT']);
+  assert.strictEqual(upstoxUrls.filter(u => u.indexOf('/v2/option/chain') !== -1).length, chainCalls, 'no chain request without a call');
+
+  forced = { signal: 'BUY', direction: 'LONG' };
+  G.fsDelete_('signalLog/O_' + ymd + '_CE'); resetOpt();
+  market = { state: 'CLOSED', label: 'Weekend' };
+  r = post(ADMIN, { action: 'optionCall', refresh: true });
+  assert.strictEqual(r.call.preview, true, 'outside 09:15-14:30 a reading is only a preview');
+  assert.ok(!r.logged && !G.fsGet_('signalLog/O_' + ymd + '_CE'), 'and is not logged');
+  market = { state: 'OPEN', label: 'Live' };
+
+  delete store.UPSTOX_ACCESS_TOKEN; resetOpt();
+  r = post(ADMIN, { action: 'optionCall', refresh: true });
+  assert.deepStrictEqual([r.ok, r.available], [true, false]);
+  assert.match(r.reason, /Upstox token/);
+
+  // Scoring: like an intraday buy, on the option's own 5-minute premiums.
+  [...db.keys()].filter(p => /^signal(Log|Stats)\//.test(p)).forEach(p => db.delete(p));
+  Object.keys(cacheStore).filter(k => k.indexOf('siglog_') === 0 || k === 'sigstats_v1').forEach(k => delete cacheStore[k]);
+  store.UPSTOX_ACCESS_TOKEN = 'upstox-token-opt';
+  const d = '2026-12-17';
+  G.fsSet_('signalLog/O_20261217_CE', { kind: 'OPTION', symbol: 'NIFTY 24200 CE', instrumentKey: 'NSE_FO|C24200', expiry: '2026-12-22',
+    label: 'BUY CE', side: 'LONG', date: d, at: new Date(d + 'T10:02:00+05:30'), price: 100, stop: 80, target: 140, lotSize: 65, status: 'OPEN' });
+  route['/v3/historical-candle/NSE_FO%7CC24200/'] = url => {
+    assert.ok(url.indexOf('/minutes/5/' + today + '/') !== -1, 'reaches back to the call day');
+    return response(200, { data: { candles: newestFirst([{ t: Date.parse(d + 'T10:00:00+05:30'), o: 99, h: 101, l: 98, c: 100 },
+      { t: Date.parse(d + 'T10:05:00+05:30'), o: 101, h: 104, l: 100, c: 103 }, { t: Date.parse(d + 'T10:10:00+05:30'), o: 103, h: 141, l: 102, c: 140 }]) } });
+  };
+  route['/v3/historical-candle/intraday/NSE_FO%7CC24200/'] = () => response(200, { data: { candles: [] } });
+  delete store.SIGLOG_PHASE; delete store.SIGLOG_SWING_DAY;
+  clockMin = 600;
+  const res = G.updateSignalLog_();
+  assert.strictEqual(res.closed, 1, JSON.stringify(res));
+  const scored = G.fsGet_('signalLog/O_20261217_CE').data;
+  assert.deepStrictEqual([scored.status, scored.exitReason, scored.fill, scored.exit], ['CLOSED', 'TARGET', 101.05, 139.93],
+    'filled at the next bar open + 5 bps, out at the premium target');
+  const rec = post(ADMIN, { action: 'signalRecord' }).recent.find(x => x.s === 'NIFTY 24200 CE');
+  assert.deepStrictEqual([rec.k, rec.q, rec.l], ['O', 65, 'BUY CE'], 'the owner sees option calls and their lot size');
+  assert.ok(!post(ALICE, { action: 'signalRecord' }).recent.some(x => x.k === 'O'), 'other accounts never see option calls');
+  [...db.keys()].filter(p => /^signal(Log|Stats)\//.test(p)).forEach(p => db.delete(p));
+  Object.keys(cacheStore).filter(k => k.indexOf('siglog_') === 0 || k === 'sigstats_v1').forEach(k => delete cacheStore[k]);
+
+  UrlFetchApp.fetchAll = savedFetchAll;
+  G.YahooProvider_.batch = savedYahoo;
+  G.analyseSymbol = savedAnalyse;
+  G.analyseMarket = savedMarket;
+  G.setting = savedSetting;
+  delete store.UPSTOX_ACCESS_TOKEN;
+  resetOpt();
+}
+
 // ---------------- Web app gate ----------------
 const landing = G.doGet({ parameter: {} });
 assert.match(landing.html, /NexTrade backend/, 'admin dashboard is not public');

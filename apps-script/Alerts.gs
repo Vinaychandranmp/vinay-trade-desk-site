@@ -57,7 +57,7 @@ function sendAlerts(scanResult) {
 }
 
 function buildAlertHtml_(signals, scanResult) {
-  const url = ScriptApp.getService().getUrl() || '';
+  const url = webAppUrl_();
   const m = scanResult.market;
 
   const cards = signals.map(function (s) {

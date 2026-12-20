@@ -795,6 +795,12 @@ assert.match(landing.html, /NexTrade backend/, 'admin dashboard is not public');
 assert.match(G.doGet({ parameter: { page: 'api' } }).html, /NexTrade backend/, 'admin JSON is not public');
 assert.ok(G.isAdminKey_(store.APP_ACCESS_KEY));
 assert.ok(!G.isAdminKey_('wrong'));
+// Links point at the deployment the website uses (getUrl() is unreliable with several deployments).
+{
+  const siteUrl = /appUrl:\s*'([^']+)'/.exec(fs.readFileSync(path.join(__dirname, '..', 'website', 'site-config.js'), 'utf8'))[1];
+  assert.strictEqual(G.webAppUrl_(), siteUrl, 'CONFIG.WEB_APP_URL matches appUrl in site-config.js');
+  assert.ok(G.adminDashboardLink_().indexOf(siteUrl + '?admin=') === 0, 'admin dashboard link uses the NexTrade deployment');
+}
 
 // Triggers
 G.installTriggers();

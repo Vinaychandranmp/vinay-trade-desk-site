@@ -176,7 +176,7 @@ function getKiteLoginUrl() {
 
 /** Run once to copy the exact Redirect URL into the Kite developer console. */
 function getKiteCallbackUrl() {
-  const serviceUrl = ScriptApp.getService().getUrl();
+  const serviceUrl = webAppUrl_();
   if (!serviceUrl) {
     throw new Error('Deploy the web app first, then run getKiteCallbackUrl again.');
   }
@@ -198,7 +198,7 @@ function handleKiteCallback_(e) {
     props.setProperty(KITE_API_.TOKEN_DATE_KEY, kiteToday_());
     clearLiveDashboardCache_();
     return kiteCallbackPage_('Kite is connected for today. Opening the dashboard...',
-      ScriptApp.getService().getUrl());
+      webAppUrl_());
   } catch (e) {
     return kiteCallbackPage_('Kite connection failed: ' + kiteHtmlEscape_(String(e)));
   }

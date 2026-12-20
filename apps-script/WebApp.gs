@@ -49,7 +49,7 @@ function doGet(e) {
   }
 
   const template = HtmlService.createTemplateFromFile('Index');
-  template.dashboardApiUrl = ScriptApp.getService().getUrl() || '';
+  template.dashboardApiUrl = webAppUrl_();
   template.adminKey = String(params.admin || '');
   return template
     .evaluate()

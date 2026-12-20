@@ -137,7 +137,8 @@ that file in the website or in Git.
 ## The `functions/` folder
 
 It holds the old Cloudflare Pages bridge for the public scanner feed. NexTrade
-does not use it: the dashboard is per user now and needs a sign-in.
+does not use it: the dashboard is per user now and needs a sign-in, and the
+Apps Script deployment it calls was archived on 20 Dec 2026.
 
 ## Custom domain
 

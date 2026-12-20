@@ -637,5 +637,5 @@ function menuCheckMyTrades() {
 
 function menuShowUrl() {
   SpreadsheetApp.getUi().alert(CONFIG.APP_NAME + ' (for everyone):\n' + CONFIG.APP_SITE_URL +
-    '\n\nBackend web app:\n' + (ScriptApp.getService().getUrl() || 'not deployed yet'));
+    '\n\nBackend web app:\n' + (webAppUrl_() || 'not deployed yet'));
 }

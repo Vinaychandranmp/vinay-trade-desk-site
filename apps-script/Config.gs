@@ -161,6 +161,12 @@ var CONFIG = {
   // .github/workflows/ipo-data.yml, because NSE blocks Google's servers.
   IPO_DATA_URL: 'https://raw.githubusercontent.com/Vinaychandranmp/vinay-trade-desk-site/ipo-data/ipo-board.json',
 
+  // This backend's web-app address (the NexTrade deployment, the same URL as
+  // appUrl in website/site-config.js). Used for the admin dashboard link and
+  // links in alert emails. ScriptApp.getService().getUrl() is not reliable
+  // when a script has more than one deployment. Blank falls back to it.
+  WEB_APP_URL: 'https://script.google.com/macros/s/AKfycbxHsBE95AkpQ82YbYW2eaPppZMmKiLAl7P2mgMUs0chfiO6_tTk6XtSubMtE0xUNXrJ/exec',
+
   VERSION: '1.0.0'
 };
 

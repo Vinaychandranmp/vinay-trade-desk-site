@@ -133,7 +133,7 @@ tools/
   ipo-history.csv         The per-IPO data behind IpoModel.gs
 .github/workflows/
   ipo-data.yml            Runs the IPO relay every 15 min on weekdays (GitHub Actions)
-functions/              Optional Cloudflare Pages bridge (not used on Firebase)
+functions/              Retired Cloudflare Pages bridge (its Apps Script deployment is archived)
 firebase.json           Firebase Hosting (two sites) + Firestore rules/indexes
 .firebaserc             Firebase project vinay-trade-desk; hosting targets app, legacy
 firestore.rules         Denies all browser access (only Apps Script uses Firestore)
@@ -282,9 +282,12 @@ http://localhost:5000 (it uses the live Apps Script; add `localhost` to
 Firebase **Authentication → Settings → Authorized domains** if sign-in
 complains).
 
-The older deployment `AKfycbwG9TAE…` (version 37, access-key app) is kept
-only so the old address works until NexTrade is switched on. Once everyone
-uses NexTrade it can be archived in **Deploy → Manage deployments**.
+There is one web-app deployment, NexTrade's (`AKfycbxHsBE9…`); always deploy
+to it with `--deploymentId` so its URL never changes. Its URL is in two
+places that must match (a test checks): `appUrl` in `website/site-config.js`
+and `CONFIG.WEB_APP_URL` in `Config.gs` (admin dashboard link, alert-email
+links). The old access-key deployment `AKfycbwG9TAE…` was archived on
+20 Dec 2026, and the old site address redirects to NexTrade.
 
 Use `npx @google/clasp@2.4.2 deployments` to list versions. To roll back,
 deploy an older version: open Apps Script → **Deploy → Manage deployments →

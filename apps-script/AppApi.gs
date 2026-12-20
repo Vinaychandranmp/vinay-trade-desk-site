@@ -112,6 +112,11 @@ function resetAppAccessKey_() {
   return key;
 }
 
+/** The web-app URL of this backend (CONFIG.WEB_APP_URL, else what Apps Script reports). */
+function webAppUrl_() {
+  return String(CONFIG.WEB_APP_URL || '').trim() || ScriptApp.getService().getUrl() || '';
+}
+
 function isAdminKey_(key) {
   const expected = PropertiesService.getScriptProperties().getProperty('APP_ACCESS_KEY');
   return !!expected && String(key || '') === expected;
@@ -119,7 +124,7 @@ function isAdminKey_(key) {
 
 /** The admin-only Apps Script dashboard (paper trading, backtest). */
 function adminDashboardLink_() {
-  const url = ScriptApp.getService().getUrl() || '';
+  const url = webAppUrl_();
   return url ? url + '?admin=' + encodeURIComponent(getOrCreateAppAccessKey_()) : '';
 }
 

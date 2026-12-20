@@ -563,3 +563,15 @@ scripts.
 
 These checks control risk and costs. They do not raise the signals'
 hit rate; only a backtest can show whether a signal has an edge.
+
+### Old deployment archived
+
+The old access-key deployment `AKfycbwG9TAE…` (version 37) was archived on
+20 Dec 2026, after the old address began redirecting to NexTrade. Before
+that, the admin dashboard link, alert-email links and Kite callback stopped
+using `ScriptApp.getService().getUrl()`. That call is unreliable when a
+script has several deployments, so they now use the new
+`CONFIG.WEB_APP_URL` (`webAppUrl_()` in `AppApi.gs`). A test checks it
+matches `appUrl` in `website/site-config.js`. Apps Script version 44. The
+retired Cloudflare bridge in `functions/` pointed at the archived
+deployment.

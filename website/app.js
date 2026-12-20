@@ -22,7 +22,7 @@
     closingTradeId: null,
     stockQuery: '',
     failedStocks: [],
-    connectMessage: '',
+    profile: null,
     ipoBoard: null,
     ipoLoading: false,
     ipoError: '',
@@ -32,8 +32,13 @@
     myIposLoading: false,
     myIposError: '',
     ipoEditingId: null,
-    ipoResult: null
+    ipoResult: null,
+    check: null
   };
+
+  // Trade check engine (trade-check.js, ported from india-trading-skills).
+  var TC = window.NexTradeCheck;
+  function userPlan() { return TC.plan(state.profile && state.profile.plan); }
 
   var refreshButton = document.getElementById('refreshButton');
   var connectionDot = document.getElementById('connectionDot');
@@ -47,8 +52,6 @@
   Array.prototype.forEach.call(document.querySelectorAll('[data-brand-name]'), function (element) {
     element.textContent = config.brandName;
   });
-  document.getElementById('directDashboardLink').href = config.appUrl;
-  document.getElementById('footerDashboardLink').href = config.appUrl;
 
   function updateIndiaTime() {
     document.getElementById('indiaTime').textContent = new Intl.DateTimeFormat('en-IN', {
@@ -68,138 +71,27 @@
     if (loading) setConnection('loading', 'Scanning market');
   }
 
+  /* The signed-in user's own dashboard: their watchlist, on the feed they are entitled to. */
   async function load(forceRefresh) {
-    if (state.loading) return;
+    if (state.loading || !currentUser()) return;
     setLoading(true);
     errorBox.hidden = true;
-    var controller = new AbortController();
-    var timeout = window.setTimeout(function () { controller.abort(); }, 120000);
-
     try {
-      var data = await loadDashboardData(forceRefresh, controller.signal);
+      var data = await apiCall('dashboard', { refresh: !!forceRefresh });
+      if (!currentUser()) return; // signed out meanwhile
       state.data = data;
+      applyProfile(data.user);
       renderDashboard(data);
-      if (data.busy) {
-        setConnection('error', 'No dashboard data yet');
-        renderError(data.message || 'The scanner did not return dashboard data. Use the direct dashboard diagnostic endpoint.');
-        scheduleRefresh(data.refreshEverySeconds, false);
-      } else {
-        setConnection('ready', 'Scanner connected');
-        scheduleRefresh(data.refreshEverySeconds, false);
-      }
+      setConnection('ready', data.providerStatus && data.providerStatus.live ? 'Live broker feed' : 'Scanner connected');
+      scheduleRefresh(data.refreshEverySeconds, false);
     } catch (error) {
-      var message = error.name === 'AbortError' ? 'The scan took longer than 120 seconds. Please try again.' : (error.message || 'Could not reach the scanner.');
-      renderError(message);
+      if (error.code === 'AUTH' || !currentUser()) return; // the sign-in screen takes over
+      renderError(error.message || 'Could not reach the scanner.');
       setConnection('error', 'Scanner unavailable');
+      scheduleRefresh(120, false);
     } finally {
-      window.clearTimeout(timeout);
       setLoading(false);
     }
-  }
-
-  /* The same-origin /api/dashboard bridge exists only on Cloudflare Pages.
-   * On other hosts (Firebase Hosting, local preview) remember that it is
-   * missing for this session and go straight to Apps Script. */
-  var BRIDGE_STORAGE = 'vtd.noBridge';
-  var bridgeMissing = sessionGet(BRIDGE_STORAGE) === '1';
-
-  async function loadDashboardData(forceRefresh, signal) {
-    var cloudflareFailure = new Error('Not available on this host.');
-    if (!bridgeMissing) {
-      try {
-        var response = await fetch('/api/dashboard' + (forceRefresh ? '?refresh=1' : ''), {
-          headers: { Accept: 'application/json' }, signal: signal
-        });
-        var body = await response.text();
-        var data;
-        try {
-          data = JSON.parse(body);
-        } catch (parseError) {
-          markBridgeMissing();
-          throw new Error('Cloudflare API returned a non-JSON response (HTTP ' + response.status + '). Open the direct dashboard and redeploy Apps Script if needed.');
-        }
-        if (response.status === 404) markBridgeMissing();
-        if (!response.ok) throw new Error(data.error || ('Cloudflare API failed (HTTP ' + response.status + ').'));
-        if (!data.ok) throw new Error(dashboardLoadError(data));
-        return data;
-      } catch (error) {
-        if (error.name === 'AbortError') throw error;
-        cloudflareFailure = error;
-      }
-    }
-
-    try {
-      return await loadAppsScriptApi(forceRefresh, signal);
-    } catch (directError) {
-      if (directError.name === 'AbortError') throw directError;
-      try {
-        return await loadDashboardJsonp(forceRefresh);
-      } catch (jsonpError) {
-        throw new Error('Cloudflare route: ' + cloudflareFailure.message +
-          ' Direct API: ' + directError.message + ' JSONP: ' + jsonpError.message);
-      }
-    }
-  }
-
-  async function loadAppsScriptApi(forceRefresh, signal) {
-    var separator = config.appUrl.indexOf('?') === -1 ? '?' : '&';
-    var url = config.appUrl + separator + 'page=api' + (forceRefresh ? '&refresh=1' : '');
-    var response = await fetch(url, {
-      headers: { Accept: 'application/json' }, signal: signal, cache: 'no-store'
-    });
-    var body = await response.text();
-    var data;
-    try {
-      data = JSON.parse(body);
-    } catch (parseError) {
-      throw new Error('Apps Script returned a non-JSON response (HTTP ' + response.status + ').');
-    }
-    if (!response.ok) throw new Error(data.error || ('Apps Script failed (HTTP ' + response.status + ').'));
-    if (!data.ok) throw new Error(dashboardLoadError(data));
-    return data;
-  }
-
-  function loadDashboardJsonp(forceRefresh) {
-    return new Promise(function (resolve, reject) {
-      var callbackName = 'tradeDeskJsonp_' + Date.now() + '_' + Math.random().toString(36).slice(2);
-      var script = document.createElement('script');
-      var settled = false;
-      var separator = config.appUrl.indexOf('?') === -1 ? '?' : '&';
-      var cleanup = function () {
-        window.clearTimeout(timer);
-        script.remove();
-        try { delete window[callbackName]; } catch (e) { window[callbackName] = undefined; }
-      };
-      var finish = function (handler, value) {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        handler(value);
-      };
-      var timer = window.setTimeout(function () {
-          finish(reject, new Error('The direct scanner fallback timed out.'));
-      }, 120000);
-
-      window[callbackName] = function (data) {
-        if (!data || !data.ok) {
-          finish(reject, new Error(dashboardLoadError(data)));
-          return;
-        }
-        finish(resolve, data);
-      };
-      script.async = true;
-      script.onerror = function () {
-        finish(reject, new Error('The direct scanner endpoint could not be reached.'));
-      };
-      script.src = config.appUrl + separator + 'page=api&callback=' + encodeURIComponent(callbackName) +
-        (forceRefresh ? '&refresh=1' : '');
-      document.head.appendChild(script);
-    });
-  }
-
-  function markBridgeMissing() {
-    bridgeMissing = true;
-    sessionSet(BRIDGE_STORAGE, '1');
   }
 
   function scheduleRefresh(seconds, quick) {
@@ -214,7 +106,7 @@
     var summary = data.summary || {};
     var marketStatus = data.marketStatus || {};
     var coverage = data.intelligence && data.intelligence.coverage ? data.intelligence.coverage : {};
-    document.getElementById('providerLabel').textContent = data.provider || 'Scanner';
+    renderFeedBadge(data);
     document.getElementById('generatedAt').textContent = data.generatedAt ? ('Updated ' + data.generatedAt + ' IST') : 'Updated now';
     document.getElementById('providerNote').textContent = [
       data.providerNote || 'Market data connected',
@@ -225,6 +117,7 @@
     bias.textContent = [market.label || market.bias || 'Unavailable', formatChange(market.changePct), market.dailyTrend ? ('Daily ' + market.dailyTrend) : ''].filter(Boolean).join(' | ');
     bias.className = 'market-bias ' + marketTone(market.bias);
     document.getElementById('marketStatus').textContent = marketStatus.label || 'Unavailable';
+    renderMarketSkills(data);
     document.getElementById('scannedCount').textContent =
       countText(counts.scored, counts.requested, counts.enabled);
     document.getElementById('buyCount').textContent = summary.buys == null ? '-' : summary.buys;
@@ -236,6 +129,30 @@
     if (hasOwnScreen()) return;
     renderFilters();
     renderSignals();
+  }
+
+  /* Market regime (market-regime skill) and the NSE calendar (event-calendar skill). */
+  function renderMarketSkills(data) {
+    var box = document.getElementById('marketSkills');
+    var reg = data.regime && data.regime.ok ? data.regime : null;
+    var cal = data.calendar && data.calendar.ok ? data.calendar : null;
+    var chips = [];
+    var chip = function (tone, text) { return '<span class="skill-chip skill-chip--' + tone + '">' + escapeHtml(text) + '</span>'; };
+    if (reg) {
+      var tone = reg.label === 'Confirmed uptrend' ? 'ok' : reg.label === 'Correction' ? 'bad' : 'warn';
+      chips.push(chip(tone, reg.label + ' · invest up to ' + reg.exposureCeilingPct + '%'));
+      chips.push(chip('plain', reg.distributionDays + ' distribution day' + (reg.distributionDays === 1 ? '' : 's') + ' in 25'));
+    }
+    if (cal) {
+      if (!cal.isTradingDay && cal.holidayName) chips.push(chip('warn', 'Holiday: ' + cal.holidayName + ' · next session ' + cal.nextSessionLabel));
+      if (cal.expiryToday) chips.push(chip('warn', cal.expiryToday));
+      else if (cal.expiry) chips.push(chip('plain', 'NIFTY ' + cal.expiry.type + ' expiry ' + cal.expiry.label));
+      if (cal.gapRisk) chips.push(chip('warn', cal.gapRisk.replace(/\.$/, '')));
+      if (cal.resultsSeason) chips.push(chip('plain', 'Results season'));
+    }
+    var stance = reg ? '<p class="market-stance">' + escapeHtml(reg.stance) + '</p>' : '';
+    box.innerHTML = chips.length ? '<div class="skill-chips">' + chips.join('') + '</div>' + stance : '';
+    box.hidden = !chips.length;
   }
 
   function renderFilters() {
@@ -356,8 +273,21 @@
     return '';
   }
 
+  /* The signal sized for this user's plan, with reward:risk after real charges. */
+  function signalPlan(signal, type) {
+    if (!signal || !(signal.stopLoss > 0)) return null;
+    var side = type === 'SWING' ? 'BUY' : signal.direction === 'SHORT' ? 'SELL' : 'BUY';
+    var entry = signal.entry || signal.ltp;
+    var size = TC.sizePosition({ plan: userPlan(), entry: entry, stop: signal.stopLoss, side: side, type: type });
+    if (!size.ok) return null;
+    var rr = signal.target > 0 ? TC.rrAfterCosts({ plan: userPlan(), entry: entry, stop: signal.stopLoss, target: signal.target,
+      qty: size.qty, side: side, type: type }) : null;
+    return { size: size, rr: rr, side: side, entry: entry };
+  }
+
   function renderSignalCard(signal) {
     var signalText = signal.signal || 'WAIT';
+    var plan = signalPlan(signal, 'INTRADAY');
     var tone = signalText.indexOf('BUY') !== -1 ? 'buy' : signalText.indexOf('SELL') !== -1 ? 'sell' : 'wait';
     var reasons = (signal.reasons || []).slice(0, 4).map(escapeHtml).join(' <span aria-hidden="true">&middot;</span> ');
     var warnings = (signal.warnings || []).map(function (warning) { return '<li>' + escapeHtml(warning) + '</li>'; }).join('');
@@ -369,7 +299,8 @@
       '</span></div><dl class="trade-levels"><div><dt>Entry</dt><dd>' + rangePrice(signal.entryLow, signal.entryHigh, signal.entry) +
       '</dd></div><div><dt>Stop loss</dt><dd>' + formatPrice(signal.stopLoss) + '</dd></div><div><dt>Target</dt><dd>' + formatPrice(signal.target) +
       '</dd></div><div><dt>R:R</dt><dd>1:' + formatNumber(signal.riskReward, 1) + '</dd></div></dl><div class="signal-meta"><span>Window ' +
-      escapeHtml(signal.entryWindow || '-') + '</span><span>Qty ' + escapeHtml(signal.qty == null ? '-' : signal.qty) + '</span><span>RSI ' +
+      escapeHtml(signal.entryWindow || '-') + '</span><span>Qty ' + escapeHtml(plan ? plan.size.qty : '-') + '</span>' +
+      (plan && plan.rr ? '<span>After costs 1:' + formatNumber(plan.rr.rNet, 1) + '</span>' : '') + '<span>RSI ' +
       formatNumber(signal.indicators && signal.indicators.rsi, 0) + '</span></div>' +
       renderDataQuality(signal) +
       renderIntelligenceBlock(signal.intelligence, true) +
@@ -379,6 +310,7 @@
 
   function renderSwingCard(signal) {
     var signalText = signal.signal || 'WATCH';
+    var plan = signalPlan(signal, 'SWING');
     var tone = signalText === 'SWING BUY' ? 'buy' : signalText === 'WATCH' ? 'watch' : 'wait';
     var reasons = (signal.reasons || []).slice(0, 5).map(escapeHtml).join(' <span aria-hidden="true">&middot;</span> ');
     var warnings = (signal.warnings || []).map(function (warning) { return '<li>' + escapeHtml(warning) + '</li>'; }).join('');
@@ -390,7 +322,8 @@
       '</span></div><dl class="trade-levels"><div><dt>Entry zone</dt><dd>' + rangePrice(signal.entryLow, signal.entryHigh, signal.entry) +
       '</dd></div><div><dt>Stop loss</dt><dd>' + formatPrice(signal.stopLoss) + '</dd></div><div><dt>Target</dt><dd>' + formatPrice(signal.target) +
       '</dd></div><div><dt>Horizon</dt><dd>' + escapeHtml(signal.horizon || '-') + '</dd></div></dl><div class="signal-meta"><span>R:R 1:' +
-      formatNumber(signal.riskReward, 1) + '</span><span>Move ' + formatPct(signal.expectedMovePct) + '</span><span>Risk ' +
+      formatNumber(signal.riskReward, 1) + (plan && plan.rr ? ' (1:' + formatNumber(plan.rr.rNet, 1) + ' after costs)' : '') +
+      '</span><span>Qty ' + escapeHtml(plan ? plan.size.qty : '-') + '</span><span>Move ' + formatPct(signal.expectedMovePct) + '</span><span>Risk ' +
       formatPct(signal.riskPct) + '</span><span>Daily RSI ' + formatNumber(signal.indicators && signal.indicators.rsi, 0) + '</span></div>' +
       renderSwingBreakdown(signal) +
       renderDataQuality(signal) +
@@ -544,10 +477,45 @@
     return out;
   }
 
+  /* Which market-data feed this account's scan really used (from the server,
+   * so an admin whose broker token is missing sees the fallback, not "Upstox"). */
+  function feedInfo(data) {
+    var status = (data && data.providerStatus) || {};
+    var active = status.active || (data && data.provider) || '';
+    var brokers = { UPSTOX: 'Upstox', DHAN: 'Dhan', KITE: 'Kite' };
+    var broker = brokers[active];
+    var live = !!broker && status.live !== false;
+    var wanted = brokers[status.selected];
+    var info = {
+      live: live,
+      short: live ? broker + ' · live' : 'NSE + Yahoo · delayed',
+      name: live ? broker + ' (live broker feed)' : active === 'YAHOO' ? 'Yahoo Finance (free)' : 'NSE + Yahoo (free)',
+      detail: live ? 'Real-time prices from your ' + broker + ' account.'
+        : 'Free public data. Prices can be about 15 minutes behind the market.',
+      problem: ''
+    };
+    if (!live && !wanted && data && data.user && data.user.isAdmin) {
+      info.detail += ' To use your Upstox feed, save UPSTOX_ACCESS_TOKEN in Apps Script (Project Settings > Script Properties).';
+    }
+    if (!live && wanted && wanted !== broker) {
+      info.problem = status.tokenRejected
+        ? wanted + ' rejected your access token (' + wanted + ' tokens expire every day), so the free feed is being used. Save a fresh token in Apps Script (Project Settings > Script Properties).'
+        : wanted + ' is selected, but no access token is saved, so the free feed is being used. Save one in Apps Script (Project Settings > Script Properties).';
+    }
+    return info;
+  }
+
+  function renderFeedBadge(data) {
+    var info = feedInfo(data);
+    var label = document.getElementById('providerLabel');
+    label.className = 'feed-badge ' + (info.live ? 'feed-badge--live' : 'feed-badge--delayed');
+    label.textContent = info.short;
+    label.title = info.name + '. ' + (info.problem || info.detail);
+  }
+
   function renderError(message) {
     errorBox.hidden = false;
-    errorBox.innerHTML = '<strong>Could not refresh the scanner.</strong><span>' + escapeHtml(message) +
-      '</span><a href="' + escapeHtml(config.appUrl) + '" target="_blank" rel="noopener noreferrer">Open the direct dashboard</a>';
+    errorBox.innerHTML = '<strong>Could not refresh the scanner.</strong><span>' + escapeHtml(message) + '</span>';
   }
 
   function dashboardLoadError(payload) {
@@ -683,26 +651,25 @@
 
     if (mode === 'TRADES') {
       startTradesTimer();
-      if (hasAccessKey()) loadTrades({ silent: !!state.trades });
+      if (isSignedIn()) loadTrades({ silent: !!state.trades });
     } else {
       stopTradesTimer();
     }
-    if (mode === 'STOCKS' && hasAccessKey() && !state.stocks) loadStocks();
+    if (mode === 'STOCKS' && isSignedIn() && !state.stocks) loadStocks();
     if (mode === 'IPO') {
       startIpoTimer();
       if (!state.ipoBoard || isIpoBoardStale()) loadIpoBoard(false);
-      if (hasAccessKey()) loadMyIpos({ silent: true });
+      if (isSignedIn()) loadMyIpos({ silent: true });
     } else {
       stopIpoTimer();
     }
   }
 
   // =====================================================================
-  // Private API: My trades, Stocks and alerts (needs the app access key)
+  // Accounts (Firebase Authentication) and the private API
   // =====================================================================
 
-  var KEY_STORAGE = 'vtd.accessKey';
-  var PUSH_STORAGE = 'vtd.pushToken';
+  var PUSH_STORAGE = 'nextrade.pushToken';
 
   function storageGet(key) { try { return window.localStorage.getItem(key) || ''; } catch (e) { return ''; } }
   function storageSet(key, value) {
@@ -711,36 +678,48 @@
       else window.localStorage.removeItem(key);
     } catch (e) { /* storage blocked: the app still works for this visit */ }
   }
-  function sessionGet(key) { try { return window.sessionStorage.getItem(key) || ''; } catch (e) { return ''; } }
-  function sessionSet(key, value) { try { window.sessionStorage.setItem(key, value); } catch (e) { /* storage blocked */ } }
-  function hasAccessKey() { return !!storageGet(KEY_STORAGE); }
 
-  async function apiCall(action, payload) {
-    var key = storageGet(KEY_STORAGE);
-    if (!key) throw apiError('Connect this device with your app access key first.', 'NO_DEVICE_KEY');
+  var auth = null;
+  var authScreen = document.getElementById('authScreen');
+  var authForm = document.getElementById('authForm');
+  var authError = document.getElementById('authError');
+  var authInfo = document.getElementById('authInfo');
+  var authMode = 'signin';
+
+  function currentUser() { return auth ? auth.currentUser : null; }
+  function isSignedIn() { return !!currentUser(); }
+
+  /* Every request carries the user's Firebase ID token; Apps Script checks it with Google. */
+  async function apiCall(action, payload, retried) {
+    var user = currentUser();
+    if (!user) throw apiError('Please sign in first.', 'AUTH');
+    var idToken = await user.getIdToken(!!retried);
     var response;
     try {
       response = await fetch(config.appUrl, {
         method: 'POST',
         // text/plain keeps this a "simple" request; Apps Script cannot answer CORS preflights.
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(Object.assign({}, payload || {}, { action: action, key: key })),
+        body: JSON.stringify(Object.assign({}, payload || {}, { action: action, idToken: idToken })),
         redirect: 'follow',
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(120000) : undefined
       });
     } catch (networkError) {
-      throw apiError('Could not reach Apps Script. Check your internet connection and try again.', 'NETWORK');
+      throw apiError(networkError.name === 'TimeoutError' ? 'The server took too long. Please try again.'
+        : 'Could not reach the server. Check your internet connection and try again.', 'NETWORK');
     }
     var text = await response.text();
     var data;
     try {
       data = JSON.parse(text);
     } catch (parseError) {
-      throw apiError('Apps Script did not return JSON (HTTP ' + response.status + '). Deploy a new version of the Apps Script web app so it includes AppApi.gs.', 'BAD_RESPONSE');
+      throw apiError('The server did not answer properly (HTTP ' + response.status + '). Please try again in a minute.', 'BAD_RESPONSE');
     }
     if (!data || !data.ok) {
       var code = data && data.code;
-      if (code === 'AUTH' || code === 'NO_KEY') forgetAccessKey(data.error);
+      if (code === 'AUTH' && !retried) return apiCall(action, payload, true); // refresh the token once
+      if (code === 'AUTH') signOut('Your sign-in has expired. Please sign in again.');
       throw apiError((data && data.error) || 'The request failed.', code);
     }
     return data;
@@ -752,80 +731,322 @@
     return error;
   }
 
-  function forgetAccessKey(reason) {
-    if (reason && hasAccessKey()) state.connectMessage = reason;
-    storageSet(KEY_STORAGE, '');
+  function resetUserState() {
+    stopTradesTimer();
+    stopIpoTimer();
+    if (state.refreshTimer) window.clearTimeout(state.refreshTimer);
+    state.data = null;
     state.trades = null;
     state.stocks = null;
     state.myIpos = null;
-    state.myIposError = '';
+    state.profile = null;
     state.tradesError = '';
     state.stocksError = '';
+    state.myIposError = '';
+    state.stocksChanged = false;
     updateTradesCount();
+    signalGrid.innerHTML = '';
   }
 
   function renderPrivateMode() {
-    if (!hasAccessKey()) {
-      signalGrid.innerHTML = renderConnectPanel();
-      return;
-    }
+    if (!isSignedIn()) { signalGrid.innerHTML = ''; return; }
     if (state.mode === 'TRADES') renderTrades();
     else renderStocks();
   }
 
-  function renderConnectPanel() {
-    var purpose = state.mode === 'STOCKS' ? 'change your stock list'
-      : state.mode === 'IPO' ? 'record your IPO applications and allotments'
-      : 'mark your trades and get target alerts';
-    return '<section class="panel panel--wide connect-panel">' +
-      '<h2><i data-lucide="key-round" aria-hidden="true"></i>Connect this device</h2>' +
-      '<p>To ' + purpose + ' from this device, paste your app access key once. Find it in your Google Sheet under ' +
-      '<strong>Trading Assistant &rsaquo; Phone app &amp; alerts &rsaquo; Show app access key</strong>.</p>' +
-      '<form class="inline-form" data-form="connect"><label class="field field--grow">App access key' +
-      '<input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="vtd-..." required></label>' +
-      '<button class="button-primary" type="submit">Connect</button></form>' +
-      (state.connectMessage
-        ? '<p class="form-error" role="alert">' + escapeHtml(state.connectMessage) + '</p>'
-        : '<p class="form-error" role="alert" hidden></p>') +
-      '</section>';
-  }
+  // Sign-in screen ----------------------------------------------------------
 
-  async function connectDevice(form) {
-    var key = String(form.elements.key.value || '').trim();
-    var errorEl = form.parentNode.querySelector('.form-error');
-    if (!key) { showError(errorEl, 'Paste your app access key.'); return; }
-    storageSet(KEY_STORAGE, key);
-    setBusy(form, true);
-    try {
-      await apiCall('ping');
-      state.connectMessage = '';
-      state.tradesError = '';
-      state.stocksError = '';
-      renderSignals();
-      toast('This device is connected.');
-      loadTrades({ silent: true });
-      if (state.mode === 'STOCKS') loadStocks();
-      if (state.mode === 'IPO') loadMyIpos();
-      resumePush();
-    } catch (error) {
-      storageSet(KEY_STORAGE, '');
-      showError(errorEl, error.message);
-      setBusy(form, false);
+  function initAuth() {
+    if (!window.firebase || !window.firebase.auth) {
+      document.body.className = 'signed-out';
+      showAuthError('Sign-in could not load. Check your internet connection and reload the page.');
+      return;
     }
+    if (!window.firebase.apps.length) window.firebase.initializeApp(Object.assign({}, config.firebase));
+    auth = window.firebase.auth();
+    auth.useDeviceLanguage();
+    auth.getRedirectResult().catch(function (error) { showAuthError(authMessage(error)); });
+    auth.onAuthStateChanged(function (user) {
+      if (user) onSignedIn(user);
+      else onSignedOut();
+    });
   }
 
-  async function disconnectDevice() {
-    var ok = await confirmAction('Disconnect this device?',
-      'You will need the app access key to see your trades here again, and push alerts to this device will stop.',
-      'Disconnect');
-    if (!ok) return;
+  function onSignedIn(user) {
+    var firstTime = !document.body.classList.contains('signed-in');
+    document.body.className = 'signed-in';
+    renderAccountButton(user);
+    hideAuthMessages();
+    if (!firstTime) return;
+    var initialMode = modeFromHash();
+    if (initialMode) setMode(initialMode, { keepHash: true });
+    else { renderFilters(); renderSignals(); }
+    load(false);
+    if (initialMode !== 'TRADES') loadTrades({ silent: true });
+    if (initialMode !== 'IPO') window.setTimeout(function () { loadIpoBoard(false); }, 4000);
+    resumePush();
+  }
+
+  function onSignedOut() {
+    resetUserState();
+    document.body.className = 'signed-out';
+    setAuthMode(authMode === 'reset' ? 'reset' : 'signin');
+  }
+
+  async function signOut(message) {
     if (storageGet(PUSH_STORAGE)) {
-      try { await disablePush(); } catch (e) { /* best effort */ }
+      // A shared phone must not keep getting the previous user's alerts.
+      try { await disablePush({ quiet: true }); } catch (e) { /* best effort */ }
     }
-    forgetAccessKey();
-    renderSignals();
-    toast('This device is disconnected.');
+    try { await auth.signOut(); } catch (e) { /* already signed out */ }
+    if (message) showAuthError(message);
   }
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    var f = authForm.elements;
+    document.getElementById('authTitle').textContent = mode === 'signup' ? 'Create your account'
+      : mode === 'reset' ? 'Reset your password' : 'Sign in to ' + config.brandName;
+    document.getElementById('authSubmit').textContent = mode === 'signup' ? 'Create account'
+      : mode === 'reset' ? 'Send reset link' : 'Sign in';
+    document.getElementById('authPasswordField').hidden = mode === 'reset';
+    f.password.required = mode !== 'reset';
+    f.password.autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
+    document.getElementById('authSwitch').innerHTML = mode === 'signup'
+      ? 'Already have an account? <button type="button" class="link-button" data-auth-mode="signin">Sign in</button>'
+      : mode === 'reset'
+        ? '<button type="button" class="link-button" data-auth-mode="signin">Back to sign in</button>'
+        : 'New to ' + escapeHtml(config.brandName) + '? <button type="button" class="link-button" data-auth-mode="signup">Create an account</button>';
+    document.getElementById('authForgot').hidden = mode !== 'signin';
+    hideAuthMessages();
+  }
+
+  function showAuthError(message) {
+    authInfo.hidden = true;
+    authError.textContent = message;
+    authError.hidden = false;
+  }
+
+  function showAuthInfo(message) {
+    authError.hidden = true;
+    authInfo.textContent = message;
+    authInfo.hidden = false;
+  }
+
+  function hideAuthMessages() {
+    authError.hidden = true;
+    authInfo.hidden = true;
+  }
+
+  function authMessage(error) {
+    var code = (error && error.code) || '';
+    var messages = {
+      'auth/invalid-credential': 'Wrong email or password.',
+      'auth/invalid-login-credentials': 'Wrong email or password.',
+      'auth/wrong-password': 'Wrong email or password.',
+      'auth/user-not-found': 'No account with this email. Create one below.',
+      'auth/email-already-in-use': 'An account with this email already exists. Sign in instead, or use Continue with Google if you signed up that way.',
+      'auth/weak-password': 'Use a password of at least 6 characters.',
+      'auth/invalid-email': 'That email address does not look right.',
+      'auth/missing-password': 'Enter your password.',
+      'auth/too-many-requests': 'Too many attempts. Wait a few minutes, or reset your password.',
+      'auth/network-request-failed': 'No connection. Check your internet and try again.',
+      'auth/configuration-not-found': 'Sign-in is not switched on yet. The app owner needs to open Firebase > Authentication and click Get started.',
+      'auth/operation-not-allowed': 'This sign-in method is not switched on yet. The app owner needs to enable it in the Firebase console.',
+      'auth/unauthorized-domain': 'Sign-in is not allowed from this web address yet. The app owner needs to add it in Firebase (Authentication > Settings > Authorized domains).',
+      'auth/account-exists-with-different-credential': 'This email already has an account with a different sign-in method. Use that method.',
+      'auth/user-disabled': 'This account has been disabled.',
+      'auth/requires-recent-login': 'For your security, sign in again, then retry.'
+    };
+    return messages[code] || (error && error.message) || 'Sign-in failed. Please try again.';
+  }
+
+  async function signInWithGoogle() {
+    hideAuthMessages();
+    var provider = new window.firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    try {
+      await auth.signInWithPopup(provider);
+    } catch (error) {
+      if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') return;
+      if (error.code === 'auth/popup-blocked' || error.code === 'auth/operation-not-supported-in-this-environment') {
+        await auth.signInWithRedirect(provider); // installed apps on some phones block pop-ups
+        return;
+      }
+      showAuthError(authMessage(error));
+    }
+  }
+
+  authForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var email = String(authForm.elements.email.value || '').trim();
+    var password = String(authForm.elements.password.value || '');
+    if (!email) { showAuthError('Enter your email address.'); return; }
+    hideAuthMessages();
+    setBusy(authForm, true);
+    try {
+      if (authMode === 'reset') {
+        await auth.sendPasswordResetEmail(email);
+        setAuthMode('signin');
+        showAuthInfo('If an account exists for ' + email + ', a password reset link is on its way. Check your inbox.');
+      } else if (authMode === 'signup') {
+        var cred = await auth.createUserWithEmailAndPassword(email, password);
+        try { await cred.user.sendEmailVerification(); } catch (e) { /* can resend from Account */ }
+        toast('Welcome to ' + config.brandName + '! We sent a link to ' + email + ': verify it to get email alerts.');
+      } else {
+        await auth.signInWithEmailAndPassword(email, password);
+      }
+    } catch (error) {
+      showAuthError(authMessage(error));
+    } finally {
+      setBusy(authForm, false);
+    }
+  });
+
+  document.getElementById('googleSignIn').addEventListener('click', signInWithGoogle);
+  document.getElementById('authForgot').addEventListener('click', function () { setAuthMode('reset'); });
+  authScreen.addEventListener('click', function (event) {
+    var link = event.target.closest ? event.target.closest('[data-auth-mode]') : null;
+    if (link) setAuthMode(link.getAttribute('data-auth-mode'));
+  });
+
+  // Account menu ------------------------------------------------------------
+
+  var accountButton = document.getElementById('accountButton');
+  var accountDialog = document.getElementById('accountDialog');
+
+  function renderAccountButton(user) {
+    var label = (user.displayName || user.email || '?').trim();
+    accountButton.textContent = label.charAt(0).toUpperCase();
+    accountButton.setAttribute('aria-label', 'Account: ' + (user.email || label));
+    accountButton.title = user.email || label;
+  }
+
+  function applyProfile(profile) {
+    if (!profile) return;
+    var adminChanged = !state.profile || !!state.profile.isAdmin !== !!profile.isAdmin;
+    state.profile = profile;
+    // The stock panel shows the admin-only scan-limit setting.
+    if (adminChanged && state.mode === 'STOCKS' && state.stocks) renderSignals();
+  }
+
+  function openAccountDialog() {
+    var user = currentUser();
+    if (!user) return;
+    var p = state.profile || {};
+    var verified = user.emailVerified || p.emailVerified;
+    document.getElementById('accountEmail').textContent = user.email || '';
+    document.getElementById('accountName').textContent = user.displayName || p.name || (user.email || '').split('@')[0];
+    document.getElementById('accountAvatar').textContent = accountButton.textContent;
+    document.getElementById('accountVerified').innerHTML = verified
+      ? '<span class="chip chip--ok">Email verified</span>'
+      : '<span class="chip chip--warn">Email not verified</span> <button type="button" class="link-button" data-account="resend">Send verification link</button>';
+    document.getElementById('accountAdmin').hidden = !p.isAdmin;
+    var feedBox = document.getElementById('accountFeed');
+    if (state.data) {
+      var feed = feedInfo(state.data);
+      feedBox.innerHTML = '<span class="account-feed-label">Market data</span>' +
+        '<strong><span class="feed-dot' + (feed.live ? ' feed-dot--live' : '') + '" aria-hidden="true"></span>' + escapeHtml(feed.name) + '</strong>' +
+        '<small>' + escapeHtml(feed.problem || feed.detail) + '</small>';
+      feedBox.classList.toggle('account-feed--warn', !!feed.problem);
+    } else {
+      feedBox.innerHTML = '<span class="account-feed-label">Market data</span><small>Shown after the first scan loads.</small>';
+      feedBox.classList.remove('account-feed--warn');
+    }
+    var toggle = document.getElementById('accountEmailAlerts');
+    toggle.checked = p.emailAlerts !== false;
+    toggle.disabled = !verified;
+    document.getElementById('accountEmailAlertsHint').textContent = verified
+      ? 'Target and stop-loss alerts also by email to ' + user.email + '.'
+      : 'Verify your email first to get alerts by email.';
+    fillPlanFields();
+    openModal(accountDialog);
+  }
+
+  var PLAN_KEYS = ['capital', 'riskPct', 'maxAllocPct', 'broker', 'leverage', 'dailyLossPct', 'weeklyLossPct', 'monthlyLossPct'];
+
+  function planField(name) { return document.querySelector('#planFields [name="' + name + '"]'); }
+
+  function planSummaryText(plan) {
+    return formatPrice(plan.capital).replace('.00', '') + ' · ' + plan.riskPct + '% risk per trade · ' + TC.BROKERS[plan.broker].name +
+      ' charges' + ((state.profile && state.profile.plan && state.profile.plan.saved) ? '' : ' (default: set yours)');
+  }
+
+  function fillPlanFields() {
+    var plan = userPlan();
+    PLAN_KEYS.forEach(function (k) { planField(k).value = String(plan[k]); });
+    document.getElementById('planSummary').textContent = planSummaryText(plan);
+    hideError(document.getElementById('planError'));
+  }
+
+  async function savePlan(button) {
+    var input = {};
+    PLAN_KEYS.forEach(function (k) { input[k] = k === 'broker' ? planField(k).value : toNumber(planField(k).value); });
+    var errorEl = document.getElementById('planError');
+    hideError(errorEl);
+    await withBusy(button, async function () {
+      try {
+        var res = await apiCall('updateProfile', { plan: input });
+        applyProfile(res.profile);
+        fillPlanFields();
+        toast('Trading plan saved. Trade checks now size for ' + formatPrice(res.profile.plan.capital).replace('.00', '') + '.');
+        if (!hasOwnScreen() && state.data) renderSignals();
+        if (state.mode === 'TRADES' && state.trades) renderSignals();
+      } catch (error) { showError(errorEl, error.message); }
+    });
+  }
+
+  accountButton.addEventListener('click', openAccountDialog);
+
+  accountDialog.addEventListener('click', async function (event) {
+    var button = event.target.closest ? event.target.closest('[data-account]') : null;
+    if (!button) return;
+    var what = button.getAttribute('data-account');
+    if (what === 'save-plan') {
+      savePlan(button);
+    } else if (what === 'signout') {
+      closeModal(accountDialog);
+      await signOut();
+      toast('Signed out.');
+    } else if (what === 'resend') {
+      try {
+        await currentUser().sendEmailVerification();
+        toast('Verification link sent to ' + currentUser().email + '. After verifying, sign out and in again.');
+      } catch (error) { toast(authMessage(error), 'error'); }
+    } else if (what === 'delete') {
+      closeModal(accountDialog);
+      var ok = await confirmAction('Delete your ' + config.brandName + ' account?',
+        'This permanently deletes your stock list, trades, IPO applications and alert devices, then your sign-in.', 'Delete account');
+      if (!ok) return;
+      try {
+        await apiCall('deleteAccount');
+        var user = currentUser();
+        try {
+          await user.delete();
+        } catch (error) {
+          // The data is gone either way; Firebase may ask for a recent sign-in to remove the login itself.
+          await auth.signOut();
+        }
+        toast('Your account and data have been deleted.');
+      } catch (error) { toast(error.message, 'error'); }
+    }
+  });
+
+  document.getElementById('accountEmailAlerts').addEventListener('change', async function (event) {
+    var input = event.target;
+    try {
+      var res = await apiCall('updateProfile', { emailAlerts: input.checked });
+      applyProfile(res.profile);
+      toast(input.checked ? 'Email alerts on.' : 'Email alerts off.');
+      if (state.trades && state.trades.alerts) {
+        state.trades.alerts.email.enabled = input.checked;
+        if (state.mode === 'TRADES') renderSignals();
+      }
+    } catch (error) {
+      input.checked = !input.checked;
+      toast(error.message, 'error');
+    }
+  });
 
   function loadingPanel(text) {
     return '<div class="loading-state loading-state--inline" role="status"><span class="loader-mark" aria-hidden="true"></span><span>' +
@@ -844,7 +1065,7 @@
 
   async function loadTrades(options) {
     options = options || {};
-    if (!hasAccessKey() || state.tradesLoading) return;
+    if (!isSignedIn() || state.tradesLoading) return;
     state.tradesLoading = true;
     if (state.mode === 'TRADES' && !state.trades) renderSignals();
     try {
@@ -931,14 +1152,34 @@
       statBlock('Unrealised P&L', formatSignedPrice(s.unrealisedPnl), changeTone(s.unrealisedPnl)) +
       statBlock('Booked today', formatSignedPrice(s.realisedToday), changeTone(s.realisedToday)) +
       statBlock('Booked total', formatSignedPrice(s.realisedPnl), changeTone(s.realisedPnl)) +
-      '</dl><div class="panel-actions">' +
+      renderBreakerStat(data) +
+      '</dl>' + renderBreakerNote(data) + '<div class="panel-actions">' +
       '<button class="button-link" type="button" data-action="refresh-trades"' + (state.tradesLoading ? ' disabled' : '') +
       '><i data-lucide="refresh-cw" aria-hidden="true"></i>Refresh prices</button>' +
       '<button class="button-primary" type="button" data-action="new-trade"><i data-lucide="plus" aria-hidden="true"></i>Add trade</button></div>' +
       (monitor.installed
         ? '<p class="panel-note">' + escapeHtml(note) + '</p>'
-        : '<p class="panel-note panel-note--warn">The price monitor is not running, so no alerts will be sent. In the Google Sheet run Trading Assistant &rsaquo; Install auto triggers.</p>') +
+        : '<p class="panel-note panel-note--warn">The price monitor is starting up. Alerts begin within 15 minutes.</p>') +
       '</section>';
+  }
+
+  /* Account circuit breaker (trading-discipline skill): daily / weekly / monthly loss limits and losing streaks. */
+  function tradeBreaker(data) {
+    try { return TC.breaker((data && data.trades) || [], userPlan()); } catch (e) { return null; }
+  }
+
+  function renderBreakerStat(data) {
+    var b = tradeBreaker(data);
+    if (!b) return '';
+    var text = b.status === 'RED' ? 'Paused' : b.status === 'AMBER' ? 'Caution' : 'OK';
+    return statBlock('Next trade risk', b.status === 'RED' ? text : formatPrice(Math.round(b.allowedRisk)), b.status === 'RED' ? 'negative' : '');
+  }
+
+  function renderBreakerNote(data) {
+    var b = tradeBreaker(data);
+    if (!b || !b.reasons.length) return '';
+    return '<ul class="warnings breaker-note breaker-note--' + b.status.toLowerCase() + '">' +
+      b.reasons.slice(0, 3).map(function (r) { return '<li>' + escapeHtml(r) + '</li>'; }).join('') + '</ul>';
   }
 
   /* Shown until this phone has notifications on, when it is able to. */
@@ -958,16 +1199,23 @@
   function renderAlertsPanel(data) {
     var alerts = data.alerts || {};
     var push = pushState(alerts.push || {});
-    var telegram = !!(alerts.telegram && alerts.telegram.configured);
-    var email = !!(alerts.email && alerts.email.enabled);
+    var mail = alerts.email || {};
+    var emailOn = !!(mail.enabled && mail.verified);
+    var emailText = !mail.verified ? 'Verify your email to get alerts by email.'
+      : mail.enabled ? 'On · to ' + (mail.to || 'your email') : 'Off. Turn it on in Account.';
+    var emailAction = !mail.verified
+      ? '<button class="button-link button-link--small" type="button" data-action="resend-verification">Send verification link</button>' : '';
+    // Telegram is the app owner's own channel; other accounts do not get it.
+    var telegramItem = alerts.telegram
+      ? channelItem('send', 'Telegram', alerts.telegram.configured ? 'Connected' : 'Off. Set up from the Google Sheet menu (admin only).', !!alerts.telegram.configured, '')
+      : '';
     return '<section class="panel panel--wide alerts-panel"><div class="alerts-head"><h3>Phone alerts</h3>' +
       '<p>Target and stop-loss alerts go to every channel that is on.</p></div><ul class="channel-list">' +
       channelItem('smartphone', 'Push to this device', push.label, push.on, push.action) +
-      channelItem('send', 'Telegram', telegram ? 'Connected' : 'Off. Set up in the sheet: Phone app & alerts > Connect Telegram alerts.', telegram, '') +
-      channelItem('mail', 'Email', email ? 'On' : 'Off. Set TRADE_ALERT_EMAIL to TRUE in the Settings sheet.', email, '') +
+      channelItem('mail', 'Email', emailText, emailOn, emailAction) +
+      telegramItem +
       '</ul><div class="panel-actions">' +
       '<button class="button-link" type="button" data-action="test-alert"><i data-lucide="bell-ring" aria-hidden="true"></i>Send test alert</button>' +
-      '<button class="button-link button-link--quiet" type="button" data-action="disconnect"><i data-lucide="log-out" aria-hidden="true"></i>Disconnect this device</button>' +
       '</div></section>';
   }
 
@@ -1002,9 +1250,41 @@
       '<div><dt>Target</dt><dd>' + formatPrice(t.target) + '</dd></div><div><dt>Stop loss</dt><dd>' + formatPrice(t.stopLoss) + '</dd></div></dl>' +
       '<div class="signal-meta"><span>Added ' + escapeHtml(t.addedAt || '-') + '</span>' +
       (open && t.checkedAt ? '<span>Price at ' + escapeHtml(t.checkedAt) + '</span>' : '') + '</div>' +
+      (open ? renderTrailHint(t) : renderNetPnl(t)) +
       (stale ? '<ul class="warnings"><li>Intraday trade from an earlier day. Close it with your actual exit price.</li></ul>' : '') +
       (t.notes ? '<p class="reasons">' + escapeHtml(t.notes) + '</p>' : '') +
       '<div class="card-actions">' + actions + '</div></article>';
+  }
+
+  /* Trailing-stop ladder (trailing-stops skill): breakeven at 1R, 1.5 x ATR trail at 2R. */
+  function renderTrailHint(t) {
+    var tr = t.trail;
+    if (!tr || tr.stage < 1 || !tr.tighter) return '';
+    return '<div class="trail-hint"><i data-lucide="trending-up" aria-hidden="true"></i><span><strong>Up ' + formatNumber(tr.rGained, 1) +
+      'R.</strong> Trail the stop to ' + formatPrice(tr.stop) + (tr.stage >= 2 ? ' (1.5 x ATR under the best price).' : ' (breakeven).') +
+      '</span><button class="button-link button-link--small" type="button" data-action="trail-stop" data-id="' + escapeHtml(t.id) +
+      '" data-stop="' + escapeHtml(tr.stop) + '">Move stop</button></div>';
+  }
+
+  function renderNetPnl(t) {
+    if (t.pnl == null || !(t.exitPrice > 0)) return '';
+    var row = TC.journal([t], userPlan().broker)[0];
+    if (row.pnl == null) return '';
+    return '<p class="net-pnl">After charges: <strong class="' + changeTone(row.pnl) + '">' + escapeHtml(formatSignedPrice(Math.round(row.pnl * 100) / 100)) +
+      '</strong></p>';
+  }
+
+  async function trailStop(button) {
+    var id = button.getAttribute('data-id');
+    var stop = Number(button.getAttribute('data-stop'));
+    var t = findTrade(id);
+    await withBusy(button, async function () {
+      try {
+        await apiCall('updateTrade', { id: id, stopLoss: stop });
+        toast((t ? t.symbol + ': ' : '') + 'stop loss moved to ' + formatPrice(stop) + '. Change it at your broker too.');
+        loadTrades({ silent: true });
+      } catch (error) { toast(error.message, 'error'); }
+    });
   }
 
   function actionButton(action, id, icon, label, variant) {
@@ -1041,18 +1321,25 @@
       : text.indexOf('SELL') !== -1 ? 'I shorted this' : 'Mark trade';
     return '<div class="card-actions">' +
       (hasOpenTrade(signal.symbol) ? '<span class="held-chip"><i data-lucide="briefcase" aria-hidden="true"></i>In my trades</span>' : '') +
+      (signal.stopLoss > 0 ? '<button class="button-link button-link--small" type="button" data-action="check-trade" data-type="' + type +
+        '" data-symbol="' + escapeHtml(signal.symbol) + '"><i data-lucide="shield-check" aria-hidden="true"></i>Check trade</button>' : '') +
       '<button class="button-link button-link--small" type="button" data-action="mark-trade" data-type="' + type +
       '" data-symbol="' + escapeHtml(signal.symbol) + '"><i data-lucide="plus" aria-hidden="true"></i>' + label + '</button></div>';
   }
 
+  function findSignal(symbol, type) {
+    var list = state.data ? (type === 'SWING' ? state.data.swingResults : state.data.results) : [];
+    return (list || []).filter(function (item) { return item.symbol === symbol; })[0] || { symbol: symbol };
+  }
+
   function markTradeFromSignal(symbol, type) {
-    if (!hasAccessKey()) {
+    if (!isSignedIn()) {
       toast('Connect this device first, then mark the trade.', 'warn');
       setMode('TRADES');
       return;
     }
-    var list = state.data ? (type === 'SWING' ? state.data.swingResults : state.data.results) : [];
-    var signal = (list || []).filter(function (item) { return item.symbol === symbol; })[0] || { symbol: symbol };
+    var signal = findSignal(symbol, type);
+    var plan = signalPlan(signal, type);
     var text = String(signal.signal || '');
     var side = type === 'SWING' ? 'BUY'
       : text.indexOf('SELL') !== -1 ? 'SELL'
@@ -1064,9 +1351,10 @@
       type: type,
       side: side,
       entry: signal.ltp != null ? signal.ltp : signal.entry,
-      qty: signal.qty,
+      qty: plan && plan.size.qty > 0 ? plan.size.qty : '',
       target: signal.target,
-      stopLoss: signal.stopLoss
+      stopLoss: signal.stopLoss,
+      atr: signal.indicators && signal.indicators.atr
     }, false, 'Pre-filled from the ' + (type === 'SWING' ? 'swing' : 'intraday') +
       ' signal. Change the numbers to match your actual order.');
   }
@@ -1097,12 +1385,37 @@
     f.stopLoss.value = numberValue(prefill.stopLoss);
     f.notes.value = prefill.notes || '';
     tradeForm.setAttribute('data-name', prefill.name || '');
+    tradeForm.setAttribute('data-atr', prefill.atr > 0 ? String(prefill.atr) : '');
     document.getElementById('tradeDialogTitle').textContent = editing ? 'Edit ' + prefill.symbol
       : prefill.symbol ? 'Mark ' + prefill.symbol : 'Add a trade';
     document.getElementById('tradeFormHint').textContent = hint || DEFAULT_TRADE_HINT;
     document.getElementById('tradeFormSubmit').textContent = editing ? 'Save changes' : 'Save trade';
     openModal(tradeDialog);
+    updateTradeFormCheck();
     (prefill.symbol ? f.entry : f.symbol).focus();
+  }
+
+  /* Live charges, reward:risk after costs and breakeven while the trade form is filled in. */
+  function updateTradeFormCheck() {
+    var box = document.getElementById('tradeFormCheck');
+    var p = readTradeForm();
+    var plan = userPlan();
+    if (!(p.entry > 0) || !(p.qty > 0) || !(p.target > 0) || tradeProblem(p)) { box.hidden = true; return; }
+    var segment = TC.segmentOf(p.type);
+    var parts = [];
+    var be = TC.breakevenExit(p.side, segment, p.entry, p.qty, plan.broker);
+    var atTarget = TC.tradeCharges(p.side, segment, p.entry, p.target, p.qty, plan.broker);
+    parts.push('Charges about ' + formatPrice(atTarget.totalCharges) + ' (' + atTarget.broker + ')');
+    if (be) parts.push('breakeven ' + formatPrice(be));
+    if (p.stopLoss !== '' && p.stopLoss > 0 && !state.editingTradeId) {
+      var rr = TC.rrAfterCosts({ plan: plan, entry: p.entry, stop: p.stopLoss, target: p.target, qty: p.qty, side: p.side, type: p.type });
+      if (rr) {
+        parts.push('risk ' + formatPrice(rr.riskAmount) + ' (' + formatNumber(rr.riskAmount / plan.capital * 100, 2) + '% of capital)');
+        parts.push('R:R after costs 1:' + formatNumber(rr.rNet, 2));
+      }
+    }
+    box.textContent = parts.join(' · ');
+    box.hidden = false;
   }
 
   function readTradeForm() {
@@ -1116,7 +1429,8 @@
       qty: toNumber(f.qty.value),
       target: toNumber(f.target.value),
       stopLoss: String(f.stopLoss.value).trim() === '' ? '' : toNumber(f.stopLoss.value),
-      notes: String(f.notes.value || '').trim()
+      notes: String(f.notes.value || '').trim(),
+      atr: toNumber(tradeForm.getAttribute('data-atr') || '') || ''
     };
   }
 
@@ -1127,19 +1441,31 @@
     if (!(p.qty > 0) || Math.round(p.qty) !== p.qty) return 'Quantity must be a whole number of shares.';
     if (!(p.target > 0)) return 'Enter a target price for the alert.';
     if (p.stopLoss !== '' && !(p.stopLoss > 0)) return 'Stop loss must be a positive price, or leave it blank.';
+    // A trailed stop may pass the entry to lock in profit, but stays on the right side of the price and target.
+    var editing = state.editingTradeId ? findTrade(state.editingTradeId) : null;
+    var ltp = editing && editing.side === p.side && editing.ltp > 0 ? editing.ltp : null;
     if (p.side === 'BUY') {
       if (p.target <= p.entry) return 'For a buy, the target must be above your entry price.';
-      if (p.stopLoss !== '' && p.stopLoss >= p.entry) return 'For a buy, the stop loss must be below your entry price.';
+      if (p.stopLoss !== '' && p.stopLoss >= p.entry) {
+        if (!ltp) return 'For a buy, the stop loss must be below your entry price.';
+        if (p.stopLoss >= ltp || p.stopLoss >= p.target) return 'A trailed stop must stay below the current price (' + formatPrice(ltp) + ') and the target.';
+      }
     } else {
       if (p.target >= p.entry) return 'For a short sell, the target must be below your entry price.';
-      if (p.stopLoss !== '' && p.stopLoss <= p.entry) return 'For a short sell, the stop loss must be above your entry price.';
+      if (p.stopLoss !== '' && p.stopLoss <= p.entry) {
+        if (!ltp) return 'For a short sell, the stop loss must be above your entry price.';
+        if (p.stopLoss <= ltp || p.stopLoss <= p.target) return 'A trailed stop must stay above the current price (' + formatPrice(ltp) + ') and the target.';
+      }
     }
     return '';
   }
 
   tradeForm.elements.symbol.addEventListener('input', function () {
     tradeForm.setAttribute('data-name', ''); // a different symbol: let Apps Script look up its name
+    tradeForm.setAttribute('data-atr', '');
   });
+  tradeForm.addEventListener('input', updateTradeFormCheck);
+  tradeForm.addEventListener('change', updateTradeFormCheck);
 
   tradeForm.addEventListener('submit', async function (event) {
     event.preventDefault();
@@ -1159,13 +1485,184 @@
           (payload.stopLoss !== '' ? ' or its stop loss ' + formatPrice(payload.stopLoss) : '') + '.');
       if (res.warning) toast(res.warning, 'warn');
       if (!editingId && res.monitorInstalled === false) {
-        toast('Alerts are not running yet. In the Google Sheet run Trading Assistant > Install auto triggers.', 'warn');
+        toast('The price monitor is starting up. Alerts begin within 15 minutes.', 'warn');
       }
       loadTrades({ silent: true });
     } catch (error) {
       showError(tradeFormError, error.message);
     } finally {
       setBusy(tradeForm, false);
+    }
+  });
+
+  // Trade check dialog ------------------------------------------------------
+  // The pre-trade gate (trading-discipline skill) with exact charges
+  // (trading-costs), sizing (position-sizing), the market regime and the NSE
+  // calendar. NexTrade never places orders: the user copies the ticket and
+  // places it at their broker.
+
+  var checkDialog = document.getElementById('checkDialog');
+  var checkForm = document.getElementById('checkForm');
+  var checkBody = document.getElementById('checkBody');
+
+  function checkTradeFromSignal(symbol, type) {
+    var signal = findSignal(symbol, type);
+    var side = type === 'SWING' ? 'BUY' : signal.direction === 'SHORT' ? 'SELL' : 'BUY';
+    var entry = signal.entry || signal.ltp;
+    var plan = signalPlan(signal, type);
+    openCheckDialog({
+      symbol: symbol, name: signal.name || symbol, type: type, side: side,
+      entry: entry, stop: signal.stopLoss, target: signal.target,
+      qty: plan && plan.size.qty > 0 ? plan.size.qty : '',
+      atr: signal.indicators && signal.indicators.atr
+    });
+  }
+
+  function openCheckDialog(c) {
+    state.check = c;
+    var f = checkForm.elements;
+    f.entry.value = numberValue(c.entry);
+    f.stop.value = numberValue(c.stop);
+    f.target.value = numberValue(c.target);
+    f.qty.value = numberValue(c.qty);
+    document.getElementById('checkDialogEyebrow').textContent = 'Trade check · ' + (c.type === 'SWING' ? 'Swing (delivery)' : 'Intraday');
+    document.getElementById('checkDialogTitle').textContent = (c.side === 'SELL' ? 'Short ' : 'Buy ') + c.symbol;
+    renderCheck();
+    openModal(checkDialog);
+    // Loss limits and the revenge-trade window need the user's trades.
+    if (isSignedIn() && !state.trades && !state.tradesLoading) {
+      loadTrades({ silent: true }).then(function () { if (checkDialog.open) renderCheck(); });
+    }
+  }
+
+  function readCheck() {
+    var f = checkForm.elements;
+    var n = function (v) { return String(v).trim() === '' ? null : toNumber(v); };
+    return { entry: n(f.entry.value), stop: n(f.stop.value), target: n(f.target.value), qty: n(f.qty.value) };
+  }
+
+  var STATUS_ICON = { PASS: 'circle-check', WARN: 'triangle-alert', BLOCK: 'octagon-x' };
+
+  function renderCheck() {
+    var c = state.check;
+    if (!c) return;
+    var v = readCheck();
+    var plan = userPlan();
+    if (!(v.entry > 0)) {
+      checkBody.innerHTML = '<p class="form-error">Enter the entry price.</p>';
+      c.ticket = '';
+      return;
+    }
+    var trades = state.trades ? state.trades.trades : null;
+    var g = TC.gate({
+      plan: plan, type: c.type, side: c.side, entry: v.entry, stop: v.stop, target: v.target, qty: v.qty,
+      trades: trades, regime: state.data && state.data.regime, calendar: state.data && state.data.calendar
+    });
+    var size = v.stop > 0 ? TC.sizePosition({ plan: plan, entry: v.entry, stop: v.stop, side: c.side, type: c.type,
+      allowedRisk: g.breaker ? g.breaker.allowedRisk : null }) : null;
+    var verdict = g.verdict === 'BLOCK' ? { tone: 'block', text: 'Do not take this trade yet' }
+      : g.verdict === 'PASS' ? { tone: 'pass', text: 'Every check passes' }
+      : { tone: 'warn', text: 'OK with ' + g.warnings.length + ' warning' + (g.warnings.length === 1 ? '' : 's') };
+    var segment = TC.segmentOf(c.type);
+    var html = '<div class="verdict verdict--' + verdict.tone + '"><strong>' + escapeHtml(verdict.text) + '</strong>' +
+      (g.blocks.length ? '<span>' + g.blocks.length + ' blocking check' + (g.blocks.length === 1 ? '' : 's') + ' below</span>' : '') + '</div>';
+
+    if (size && size.ok && v.qty !== size.qty) {
+      html += '<div class="size-hint"><span>Your plan sizes this at <strong>' + size.qty + ' shares</strong>' +
+        (size.limitedBy === 'allocation' ? ' (single-stock limit)' : size.limitedBy === 'breaker' ? ' (loss-limit room)' : '') + '.</span>' +
+        (size.qty > 0 ? '<button class="button-link button-link--small" type="button" data-check="use-size" data-qty="' + size.qty + '">Use ' + size.qty + '</button>' : '') + '</div>';
+    }
+
+    var rr = g.rr;
+    var stats = [];
+    if (v.qty > 0) stats.push(['Position', formatPrice(v.entry * v.qty) + ' · ' + formatNumber(v.entry * v.qty / plan.capital * 100, 0) + '% of capital']);
+    if (g.risk != null) stats.push(['Loss at stop', formatPrice(g.risk) + ' · ' + formatNumber(g.riskPct, 2) + '%']);
+    if (rr) {
+      stats.push(['Profit at target', formatPrice(rr.rewardAmount) + ' after charges']);
+      stats.push(['R:R after costs', '1:' + formatNumber(rr.rNet, 2) + ' · ' + rr.filter]);
+      stats.push(['Win rate needed', formatNumber(rr.breakevenWinRatePct, 0) + '% to break even']);
+      if (rr.breakevenPrice) stats.push(['Breakeven exit', formatPrice(rr.breakevenPrice)]);
+    }
+    if (stats.length) {
+      html += '<dl class="check-stats">' + stats.map(function (s) { return '<div><dt>' + escapeHtml(s[0]) + '</dt><dd>' + escapeHtml(s[1]) + '</dd></div>'; }).join('') + '</dl>';
+    }
+
+    html += '<ul class="checklist">' + g.items.map(function (it) {
+      return '<li class="check-item check-item--' + it.status.toLowerCase() + '"><i data-lucide="' + STATUS_ICON[it.status] + '" aria-hidden="true"></i>' +
+        '<span><strong>' + escapeHtml(it.title) + '</strong> ' + escapeHtml(it.detail) + '</span></li>';
+    }).join('') + '</ul>';
+    if (!trades) html += '<p class="panel-note">Loss-limit and cool-off checks appear once your trades have loaded.</p>';
+    if (size && size.notes && size.notes.length) {
+      html += '<ul class="check-notes">' + size.notes.map(function (n) { return '<li>' + escapeHtml(n) + '</li>'; }).join('') + '</ul>';
+    }
+
+    if (rr) {
+      var ch = rr.chargesAtTarget;
+      var rows = [['Brokerage', ch.brokerage], ['STT', ch.stt], ['Exchange charges', ch.exchangeTxn], ['SEBI fee', ch.sebiFee],
+        ['Stamp duty', ch.stampDuty], ['GST', ch.gst], ['DP charge', ch.dpCharges]].filter(function (r) { return r[1] >= 0.005 || r[0] === 'STT'; });
+      html += '<details class="charges-box"><summary>Charges if it reaches the target: <strong>' + formatPrice(ch.totalCharges) + '</strong> (' +
+        escapeHtml(ch.broker) + ', ' + (segment === 'delivery' ? 'delivery' : 'intraday') + ')</summary><dl>' +
+        rows.map(function (r) { return '<div><dt>' + r[0] + '</dt><dd>' + formatPrice(r[1]) + '</dd></div>'; }).join('') +
+        '</dl><p>Rates as of ' + TC.RATES_AS_OF + '. Check them against your contract note.</p></details>';
+    }
+
+    c.ticket = orderTicket(c, v, g);
+    if (c.ticket) html += '<pre class="order-ticket" aria-label="Order ticket">' + escapeHtml(c.ticket) + '</pre>';
+    html += '<p class="check-foot">Plan: ' + escapeHtml(planSummaryText(plan)) +
+      '. <button class="link-button" type="button" data-check="plan">Edit plan</button><br>' +
+      'Checks from the india-trading-skills pack (trading costs, position sizing, discipline, market regime, event calendar). ' +
+      'NexTrade never places orders. This is a risk check, not advice.</p>';
+    checkBody.innerHTML = html;
+    refreshIcons();
+    var placed = checkForm.querySelector('[data-check="placed"]');
+    placed.disabled = !(v.qty > 0) || !(v.target > 0);
+  }
+
+  function orderTicket(c, v, g) {
+    if (!(v.qty > 0)) return '';
+    var intraday = c.type !== 'SWING';
+    var lines = [
+      (c.side === 'SELL' ? 'SELL' : 'BUY') + ' ' + v.qty + ' x ' + c.symbol + ' (NSE)',
+      'Product: ' + (intraday ? 'MIS (intraday)' : 'CNC (delivery)'),
+      'Order: LIMIT at ' + formatPrice(v.entry)
+    ];
+    if (v.stop > 0) lines.push('Stop loss: ' + formatPrice(v.stop) + (intraday ? ' (stop-loss order)' : ' (GTT or stop-loss order)'));
+    if (v.target > 0) lines.push('Target: ' + formatPrice(v.target));
+    if (g.risk != null) lines.push('Risk ' + formatPrice(g.risk) + (g.rr ? ' · R:R after costs 1:' + formatNumber(g.rr.rNet, 2) : ''));
+    if (intraday) lines.push('Square off before 15:15 IST');
+    return lines.join('\n');
+  }
+
+  checkForm.addEventListener('input', renderCheck);
+  checkForm.addEventListener('submit', function (event) { event.preventDefault(); });
+
+  checkForm.addEventListener('click', async function (event) {
+    var button = event.target.closest ? event.target.closest('[data-check]') : null;
+    if (!button) return;
+    var what = button.getAttribute('data-check');
+    var c = state.check;
+    if (what === 'use-size') {
+      checkForm.elements.qty.value = button.getAttribute('data-qty');
+      renderCheck();
+    } else if (what === 'copy') {
+      if (!c || !c.ticket) { toast('Set the quantity first.', 'warn'); return; }
+      try {
+        await navigator.clipboard.writeText(c.ticket);
+        toast('Order copied. Place it in your broker app.');
+      } catch (e) {
+        toast('Copy is blocked here: select the order text and copy it.', 'warn');
+      }
+    } else if (what === 'placed') {
+      var v = readCheck();
+      closeModal(checkDialog);
+      openTradeDialog({
+        symbol: c.symbol, name: c.name, type: c.type, side: c.side, entry: v.entry, qty: v.qty,
+        target: v.target, stopLoss: v.stop, atr: c.atr
+      }, false, 'From your trade check. Change the numbers to match your actual fill.');
+    } else if (what === 'plan') {
+      closeModal(checkDialog);
+      openAccountDialog();
+      document.getElementById('planBox').open = true;
     }
   });
 
@@ -1219,7 +1716,7 @@
     var trade = findTrade(id);
     if (!trade) return;
     var ok = await confirmAction('Delete ' + trade.symbol + ' trade?',
-      'This removes the trade and its history from the MyTrades sheet. To record an exit instead, use Close.', 'Delete');
+      'This permanently removes the trade and its history. To record an exit instead, use Close.', 'Delete');
     if (!ok) return;
     try {
       await apiCall('deleteTrade', { id: id });
@@ -1235,7 +1732,7 @@
   // ---------------------------------------------------------------------
 
   async function loadStocks() {
-    if (!hasAccessKey() || state.stocksLoading) return;
+    if (!isSignedIn() || state.stocksLoading) return;
     state.stocksLoading = true;
     if (state.mode === 'STOCKS' && !state.stocks) renderSignals();
     try {
@@ -1290,18 +1787,21 @@
         ? '<div class="inline-notice"><span>Stock list changed. Rescan to get signals for the new list.</span>' +
           '<button class="button-link button-link--small" type="button" data-action="rescan"><i data-lucide="refresh-cw" aria-hidden="true"></i>Rescan now</button></div>'
         : '') +
-      '<form class="scan-limit-form" data-form="scan-limit"><span><strong>' + escapeHtml(data.enabled) + ' enabled</strong> of ' +
-      escapeHtml(data.total) + ' stocks. The live dashboard scans the first</span>' +
-      '<input name="limit" type="number" inputmode="numeric" min="3" max="60" step="1" value="' + escapeHtml(data.scanLimit) +
-      '" aria-label="Number of stocks the live dashboard scans">' +
-      '<span>enabled stocks (max 60).</span><button class="button-link button-link--small" type="submit">Save</button></form>' +
-      '<p class="form-hint">Stocks after that point are still covered by the scheduled 15-minute scan. Use the arrow to move a stock to the top of the list.</p>' +
+      (state.profile && state.profile.isAdmin
+        ? '<form class="scan-limit-form" data-form="scan-limit"><span><strong>' + escapeHtml(data.enabled) + ' enabled</strong> of ' +
+          escapeHtml(data.total) + ' stocks. The live dashboard scans the first</span>' +
+          '<input name="limit" type="number" inputmode="numeric" min="3" max="60" step="1" value="' + escapeHtml(data.scanLimit) +
+          '" aria-label="Number of stocks the live dashboard scans">' +
+          '<span>enabled stocks, for every user (max 60).</span><button class="button-link button-link--small" type="submit">Save</button></form>'
+        : '<p class="scan-limit-form"><span><strong>' + escapeHtml(data.enabled) + ' enabled</strong> of ' + escapeHtml(data.total) +
+          ' stocks. The dashboard scans your first ' + escapeHtml(data.scanLimit) + ' enabled stocks.</span></p>') +
+      '<p class="form-hint">Use the arrow to move a stock to the top of the list so it is always scanned.</p>' +
       '</section>';
   }
 
   function renderStockRow(item) {
     var s = item.stock;
-    var scan = s.duplicate ? 'Duplicate row' : !s.enabled ? 'Disabled' : s.inDashboard ? 'Live dashboard' : 'Scheduled scan only';
+    var scan = s.duplicate ? 'Duplicate row' : !s.enabled ? 'Disabled' : s.inDashboard ? 'Scanned' : 'Not scanned (move up)';
     var scanTone = s.duplicate || !s.enabled ? 'muted' : s.inDashboard ? 'live' : 'scheduled';
     var symbol = escapeHtml(s.symbol);
     return '<li class="stock-row' + (s.enabled ? '' : ' is-disabled') + '" data-search="' + escapeHtml((s.symbol + ' ' + s.name).toLowerCase()) + '">' +
@@ -1448,7 +1948,7 @@
 
   async function loadMyIpos(options) {
     options = options || {};
-    if (!hasAccessKey() || state.myIposLoading) return;
+    if (!isSignedIn() || state.myIposLoading) return;
     state.myIposLoading = true;
     if (state.mode === 'IPO' && state.filter === 'MINE' && !state.myIpos) renderSignals();
     try {
@@ -1622,7 +2122,7 @@
   // My applications ---------------------------------------------------------
 
   function renderMyIpos() {
-    if (!hasAccessKey()) { signalGrid.innerHTML = renderConnectPanel(); return; }
+    if (!isSignedIn()) { signalGrid.innerHTML = ''; return; }
     var data = state.myIpos;
     if (!data) {
       signalGrid.innerHTML = state.myIposError && !state.myIposLoading
@@ -1712,11 +2212,8 @@
   var ipoResultError = document.getElementById('ipoResultError');
 
   function requireKeyForIpo() {
-    if (hasAccessKey()) return true;
-    toast('Connect this device first, then record the application.', 'warn');
-    state.filter = 'MINE';
-    renderFilters();
-    renderSignals();
+    if (isSignedIn()) return true;
+    toast('Sign in first, then record the application.', 'warn');
     return false;
   }
 
@@ -1894,7 +2391,7 @@
         }
         break;
       case 'ipo-delete':
-        if (app && await confirmAction('Delete ' + app.symbol + ' application?', 'This removes it from the MyIPOs sheet.', 'Delete')) {
+        if (app && await confirmAction('Delete ' + app.symbol + ' application?', 'This permanently removes the application from your list.', 'Delete')) {
           try {
             state.myIpos = await apiCall('deleteMyIpo', { id: app.id });
             toast('Application deleted.');
@@ -1961,6 +2458,8 @@
     var symbol = target.getAttribute('data-symbol');
     switch (target.getAttribute('data-action')) {
       case 'mark-trade': markTradeFromSignal(symbol, target.getAttribute('data-type')); break;
+      case 'check-trade': checkTradeFromSignal(symbol, target.getAttribute('data-type')); break;
+      case 'trail-stop': trailStop(target); break;
       case 'new-trade': openTradeDialog({}, false); break;
       case 'edit-trade': editTrade(id); break;
       case 'close-trade': openCloseDialog(id); break;
@@ -1971,7 +2470,11 @@
       case 'enable-push': withBusy(target, enablePush); break;
       case 'disable-push': withBusy(target, disablePush); break;
       case 'test-alert': withBusy(target, sendTestAlert); break;
-      case 'disconnect': disconnectDevice(); break;
+      case 'resend-verification':
+        currentUser().sendEmailVerification().then(function () {
+          toast('Verification link sent to ' + currentUser().email + '. After verifying, sign out and in again.');
+        }).catch(function (error) { toast(authMessage(error), 'error'); });
+        break;
       case 'top-stock':
         stockAction(target, 'moveStockToTop', { symbol: symbol }, function () { return symbol + ' moved to the top.'; });
         break;
@@ -2006,8 +2509,7 @@
     var name = form.getAttribute && form.getAttribute('data-form');
     if (!name) return;
     event.preventDefault();
-    if (name === 'connect') connectDevice(form);
-    else if (name === 'add-stock') addStocks(form, [{ symbol: form.elements.symbol.value, name: form.elements.name.value }]);
+    if (name === 'add-stock') addStocks(form, [{ symbol: form.elements.symbol.value, name: form.elements.name.value }]);
     else if (name === 'bulk-add') addStocks(form, parseStockList(form.elements.list.value));
     else if (name === 'scan-limit') {
       stockAction(form, 'setScanLimit', { limit: Number(form.elements.limit.value) }, function (data) {
@@ -2056,7 +2558,7 @@
     if (closer) closeModal(closer.closest('dialog'));
   });
 
-  [tradeDialog, closeTradeDialog, confirmDialog, ipoDialog, ipoResultDialog].forEach(function (dialog) {
+  [tradeDialog, closeTradeDialog, confirmDialog, ipoDialog, ipoResultDialog, accountDialog, checkDialog].forEach(function (dialog) {
     dialog.addEventListener('click', function (event) {
       if (event.target === dialog) closeModal(dialog); // a tap on the backdrop
     });
@@ -2154,7 +2656,7 @@
   window.addEventListener('appinstalled', function () {
     deferredInstall = null;
     installButton.hidden = true;
-    toast('Installed. Open Trade Desk from your home screen or app list.');
+    toast('Installed. Open ' + (config.brandName || 'NexTrade') + ' from your home screen or app list.');
   });
 
   installButton.addEventListener('click', async function () {
@@ -2209,7 +2711,7 @@
     });
     var off = function (label) { return { on: false, label: label, action: '' }; };
     if (!pushConfigured()) return off('Not set up. Add your Firebase web config to site-config.js (see website/README.md).');
-    if (!serverPush.configured) return off('Not set up. In the sheet run Phone app & alerts > Connect Firebase push.');
+    if (!serverPush.configured) return off('Phone notifications are not available on this server yet.');
     if (isIos() && !isStandalone()) return off('On iPhone, first tap Share > Add to Home Screen, then open the app from the Home Screen and turn alerts on there.');
     if (!pushSupported()) return off('This browser cannot receive push notifications.');
     if (window.Notification.permission === 'denied') return off('Notifications are blocked for this site. Allow them in your browser or phone settings.');
@@ -2233,8 +2735,9 @@
   function loadFirebaseMessaging() {
     if (!firebaseLoading) {
       var base = 'https://www.gstatic.com/firebasejs/' + FIREBASE_VERSION + '/';
-      firebaseLoading = loadScript(base + 'firebase-app-compat.js')
-        .then(function () { return loadScript(base + 'firebase-messaging-compat.js'); })
+      var appReady = window.firebase ? Promise.resolve() : loadScript(base + 'firebase-app-compat.js');
+      firebaseLoading = appReady
+        .then(function () { return window.firebase.messaging ? null : loadScript(base + 'firebase-messaging-compat.js'); })
         .then(function () {
           if (!window.firebase.apps.length) window.firebase.initializeApp(Object.assign({}, config.firebase));
           return window.firebase.messaging();
@@ -2285,22 +2788,29 @@
     toast('Phone alerts are on for this device. Use "Send test alert" to check.');
   }
 
-  async function disablePush() {
+  /* options.quiet: used while signing out, so the next person on this device gets no alerts. */
+  async function disablePush(options) {
+    var quiet = !!(options && options.quiet);
     var token = storageGet(PUSH_STORAGE);
     try {
       var messaging = await loadFirebaseMessaging();
       await messaging.deleteToken();
     } catch (e) { /* the server-side removal below is what matters */ }
-    var res = await apiCall('unregisterPush', { token: token });
     storageSet(PUSH_STORAGE, '');
-    if (state.trades && res.alerts) state.trades.alerts = res.alerts;
+    try {
+      var res = await apiCall('unregisterPush', { token: token });
+      if (state.trades && res.alerts) state.trades.alerts = res.alerts;
+    } catch (error) {
+      if (!quiet) throw error;
+    }
+    if (quiet) return;
     if (state.mode === 'TRADES') renderSignals();
     toast('Push alerts are off for this device.');
   }
 
   /* FCM rotates tokens; re-register quietly whenever this device's token changes. */
   async function resumePush() {
-    if (!pushConfigured() || !pushSupported() || !hasAccessKey() || !storageGet(PUSH_STORAGE)) return;
+    if (!pushConfigured() || !pushSupported() || !isSignedIn() || !storageGet(PUSH_STORAGE)) return;
     if (window.Notification.permission !== 'granted') return;
     try {
       var token = await currentPushToken();
@@ -2340,7 +2850,7 @@
       if (!c.configured) return;
       parts.push(labels[name] + (c.ok ? ' sent' + (c.sent ? ' to ' + c.sent + ' device' + (c.sent === 1 ? '' : 's') : '') : ' failed (' + c.error + ')'));
     });
-    if (!res.attempted) toast('No alert channel is on yet. Enable push here, or connect Telegram or email from the sheet.', 'warn');
+    if (!res.attempted) toast('No alert channel is on yet. Turn on phone alerts here, or verify your email in Account.', 'warn');
     else toast('Test alert: ' + parts.join(', ') + '.', res.delivered ? '' : 'error');
     if (state.trades && res.alerts) {
       state.trades.alerts = res.alerts;
@@ -2369,32 +2879,8 @@
   updateIndiaTime();
   window.setInterval(updateIndiaTime, 1000);
   refreshIcons();
-  /* A link like https://site/#connect=vtd-... (from the sheet menu) connects
-   * this device in one tap. The key lives in the #hash, so it is never sent
-   * to the web server, and it is removed from the address bar right away. */
-  var linkConnected = (function consumeConnectLink() {
-    var match = String(window.location.hash || '').match(/^#connect=([A-Za-z0-9-]{10,100})$/);
-    if (!match) return false;
-    storageSet(KEY_STORAGE, match[1]);
-    state.connectMessage = '';
-    if (window.history && window.history.replaceState) window.history.replaceState(null, '', '#trades');
-    return true;
-  }());
-  if (linkConnected) {
-    apiCall('ping').then(function () {
-      toast('This device is connected. Turn on notifications below to get trade alerts.');
-      resumePush();
-    }).catch(function (error) {
-      toast(error.message, 'error');
-      if (isPrivateMode()) renderSignals();
-    });
-  }
-  var initialMode = linkConnected ? 'TRADES' : modeFromHash();
-  if (initialMode) setMode(initialMode, { keepHash: true });
-  else renderFilters();
-  load(false);
-  if (hasAccessKey() && initialMode !== 'TRADES') loadTrades({ silent: true });
-  // The IPO tab badge shows how many IPOs are open; load it after the scan starts.
-  if (initialMode !== 'IPO') window.setTimeout(function () { loadIpoBoard(false); }, 4000);
+  setAuthMode('signin');
   registerServiceWorker();
+  // Everything else starts once Firebase knows whether someone is signed in (onSignedIn).
+  initAuth();
 }());

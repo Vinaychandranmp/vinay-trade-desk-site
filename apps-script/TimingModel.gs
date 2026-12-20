@@ -245,6 +245,11 @@ function marketStatus() {
   if (dow >= 6) {
     return { state: 'CLOSED', label: 'Weekend', minutes: mins };
   }
+  // NSE trading holiday (Skills.gs): no live session, whatever the clock says.
+  const holiday = typeof nseHolidayToday_ === 'function' ? nseHolidayToday_() : '';
+  if (holiday) {
+    return { state: 'CLOSED', label: 'Market holiday: ' + holiday, minutes: mins, holiday: holiday };
+  }
   if (mins < CONFIG.MARKET.OPEN_MIN) {
     return { state: 'PRE_OPEN',
              label: 'Opens at 09:15 (' +

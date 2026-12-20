@@ -1,4 +1,4 @@
-/* Trade Desk service worker.
+/* NexTrade service worker.
  *
  * 1. Makes the site an installable app that opens offline (the app shell is
  *    cached; market data and trades always come from the network).
@@ -7,17 +7,20 @@
  *
  * Bump CACHE_VERSION when you want every installed copy to drop its cache. */
 
-var CACHE_VERSION = 'vtd-shell-v2';
+var CACHE_VERSION = 'nxt-shell-v2';
 var APP_SHELL = [
   './',
   'index.html',
   'styles.css',
+  'trade-check.js',
   'app.js',
   'site-config.js',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',
-  'icons/badge-72.png'
+  'icons/badge-72.png',
+  'icons/logo-mark.png',
+  'icons/signin-hero.jpg'
 ];
 var FIREBASE_VERSION = '10.14.1';
 
@@ -55,7 +58,7 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.filter(function (key) {
-        return key.indexOf('vtd-') === 0 && key !== CACHE_VERSION;
+        return (key.indexOf('vtd-') === 0 || key.indexOf('nxt-') === 0) && key !== CACHE_VERSION;
       }).map(function (key) { return caches.delete(key); }));
     }).then(function () { return self.clients.claim(); })
   );

@@ -1,10 +1,13 @@
-/* Change these values before deploying the branded site.
+/* NexTrade site settings.
  * `self` (not `window`) so the service worker can read this file too. */
 self.SITE_CONFIG = Object.freeze({
-  brandName: 'Vinay Trade Desk',
-  shortName: 'VTD',
-  appUrl: 'https://script.google.com/macros/s/AKfycbwG9TAEJQylzyJY6Osw_lUBWrkXX053zWoQF4CelS3OMfr9V3jCF4VRji8POxkl37TB/exec',
-  suggestedFreeAddress: 'vinay-trade-desk.web.app',
+  brandName: 'NexTrade',
+  shortName: 'NexTrade',
+  tagline: 'Navigate Markets. Discover Opportunities.',
+  /* The Apps Script backend (Deploy > Manage deployments > Web app URL).
+   * Every request carries the signed-in user's Firebase ID token. */
+  appUrl: 'https://script.google.com/macros/s/AKfycbxHsBE95AkpQ82YbYW2eaPppZMmKiLAl7P2mgMUs0chfiO6_tTk6XtSubMtE0xUNXrJ/exec',
+  suggestedFreeAddress: 'nextrade-in.web.app',
 
   /* Where the IPO "Apply" button sends you. Applying needs your UPI mandate,
    * so it happens in your broker's app or site; change this to your broker's
@@ -12,10 +15,10 @@ self.SITE_CONFIG = Object.freeze({
   ipoBrokerName: 'Upstox',
   ipoApplyUrl: 'https://upstox.com/ipo/',
 
-  /* Phone push alerts (optional). Paste the web-app config from Firebase:
+  /* Firebase web-app config: sign-in (Google and email) and phone push.
    * Project settings > General > Your apps > Web app > SDK setup and config.
-   * These values are public identifiers, not secrets. Leave apiKey blank to
-   * keep push off; email / Telegram alerts still work. */
+   * These values are public identifiers, not secrets; Firestore rules deny
+   * all browser access, so only the Apps Script backend reads user data. */
   firebase: Object.freeze({
     apiKey: 'AIzaSyDEEdEDvPyIJIsbSvT7ZbU-Ay0yAcLyONY',
     authDomain: 'vinay-trade-desk.firebaseapp.com',

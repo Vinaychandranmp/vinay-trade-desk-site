@@ -29,7 +29,9 @@
 function runScan(persist, options) {
   options = options || {};
   const started = new Date();
-  const allStocks = getEnabledStocks();
+  // options.stocks: an explicit [{symbol, name}] list (a NexTrade user's watchlist);
+  // otherwise the admin's Stocks sheet.
+  const allStocks = options.stocks || getEnabledStocks();
   const requestedTotal = allStocks.length;
   const limit = Number(options.limit);
   const stocks = isFinite(limit) && limit > 0
@@ -37,7 +39,7 @@ function runScan(persist, options) {
     : allStocks;
 
   if (!stocks.length) {
-    return { ok: false, error: 'No enabled stocks in the Stocks sheet.',
+    return { ok: false, error: 'No enabled stocks to scan.',
              results: [] };
   }
 
@@ -47,7 +49,7 @@ function runScan(persist, options) {
 
   // 1. Market context first — a stock signal that fights the index is
   //    a materially worse signal, so this feeds into every score.
-  const market = analyseMarket();
+  const market = options.market || analyseMarket();
 
   // 2. Bulk-fetch candles.
   const intraday = fetchIntradayBatch(symbols);

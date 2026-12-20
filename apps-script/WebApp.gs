@@ -11,14 +11,6 @@ function doGet(e) {
 
   const page = params.page || 'dashboard';
 
-  if (page === 'diagnostic') {
-    const callback = jsonpCallback_(params.callback);
-    const data = safeDashboardPayload_(function () {
-      return api_getDashboardDiagnostic();
-    });
-    return dashboardApiOutput_(data, callback);
-  }
-
   // Open and upcoming IPOs with subscription and odds (public NSE data).
   if (page === 'ipos') {
     const callback = jsonpCallback_(params.callback);
@@ -28,7 +20,26 @@ function doGet(e) {
     return dashboardApiOutput_(data, callback);
   }
 
-  // Lightweight JSON endpoint, useful for a mobile app or a widget later.
+  // Everything below runs on the admin's own sheet and broker feed, so it is
+  // admin-only. NexTrade users use the app (doPost, with their sign-in).
+  if (!isAdminKey_(params.admin)) {
+    return HtmlService.createHtmlOutput(
+      '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<title>' + CONFIG.APP_NAME + '</title><body style="font-family:system-ui,sans-serif;padding:32px">' +
+      '<h1>' + CONFIG.APP_NAME + '</h1><p>This is the ' + CONFIG.APP_NAME + ' backend. Open the app at ' +
+      '<a href="' + CONFIG.APP_SITE_URL + '">' + CONFIG.APP_SITE_URL + '</a>.</p></body>')
+      .setTitle(CONFIG.APP_NAME);
+  }
+
+  if (page === 'diagnostic') {
+    const callback = jsonpCallback_(params.callback);
+    const data = safeDashboardPayload_(function () {
+      return api_getDashboardDiagnostic();
+    });
+    return dashboardApiOutput_(data, callback);
+  }
+
+  // The admin dashboard's JSON (also its JSONP fallback).
   if (page === 'api') {
     const callback = jsonpCallback_(params.callback);
     const data = safeDashboardPayload_(function () {
@@ -39,6 +50,7 @@ function doGet(e) {
 
   const template = HtmlService.createTemplateFromFile('Index');
   template.dashboardApiUrl = ScriptApp.getService().getUrl() || '';
+  template.adminKey = String(params.admin || '');
   return template
     .evaluate()
     .setTitle('Trading Assistant')
@@ -48,8 +60,8 @@ function doGet(e) {
 }
 
 /**
- * Private, key-protected API used by the website / installed app for
- * stock management, "My trades" and phone-alert setup. See AppApi.gs.
+ * The NexTrade app's private API (each request carries the user's Firebase
+ * sign-in token). See AppApi.gs.
  */
 function doPost(e) {
   return ContentService

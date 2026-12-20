@@ -57,17 +57,53 @@ function fetchIntradayBatch(symbols) {
 }
 
 /**
+ * Which feed this request may use. '' = the configured provider (the admin's
+ * own Upstox / Dhan / Kite account); 'PUBLIC' = the free NSE + Yahoo feed.
+ * Broker data is licensed for the account holder's own use, so NexTrade users
+ * other than the admin always get the public feed.
+ */
+var FEED_OVERRIDE_ = '';
+
+/** Runs fn with the feed this user is entitled to. */
+function withFeed_(user, fn) {
+  const previous = FEED_OVERRIDE_;
+  FEED_OVERRIDE_ = user && user.isAdmin ? '' : 'PUBLIC';
+  try {
+    return fn();
+  } finally {
+    FEED_OVERRIDE_ = previous;
+  }
+}
+
+/**
  * Resolves the feed that will really be used. This avoids presenting a
  * public/fallback feed as though it were a live broker connection.
  */
 function providerStatus_() {
+  if (FEED_OVERRIDE_ === 'PUBLIC') {
+    return {
+      selected: 'NSE_PUBLIC',
+      active: 'NSE_PUBLIC',
+      live: false,
+      credentialsReady: true,
+      note: 'Free NSE + Yahoo data (about 15 minutes delayed)',
+      marketContextNote: 'NIFTY context uses delayed Yahoo Finance candles.'
+    };
+  }
   const configured = String(setting('PROVIDER', CONFIG.PROVIDER) || 'YAHOO')
     .trim().toUpperCase();
   const props = PropertiesService.getScriptProperties();
-  const upstoxReady = !!props.getProperty('UPSTOX_ACCESS_TOKEN');
-  // Existing sheets may still contain PROVIDER=YAHOO. Prefer the broker feed
-  // once its token is configured, unless the user explicitly selects another broker.
-  const selected = configured === 'YAHOO' && upstoxReady ? 'UPSTOX' : configured;
+  const upstoxToken = props.getProperty('UPSTOX_ACCESS_TOKEN') || '';
+  // Upstox tokens expire daily. Once Upstox rejects this exact token, use the
+  // free feed until a new token is saved (a new token clears this by itself).
+  const upstoxRejected = !!upstoxToken &&
+    props.getProperty('UPSTOX_TOKEN_REJECTED') === upstoxTokenTag_(upstoxToken);
+  const upstoxReady = !!upstoxToken && !upstoxRejected;
+  // PROVIDER defaults to a free feed (NSE_PUBLIC; older sheets YAHOO). A saved
+  // Upstox token means "use Upstox" unless another broker (DHAN, KITE) or
+  // OFFICIAL (free feed on purpose) is chosen explicitly.
+  const freeDefault = configured === 'YAHOO' || configured === 'NSE_PUBLIC';
+  const selected = freeDefault && upstoxToken ? 'UPSTOX' : configured;
 
   if (selected === 'DHAN') {
     const ready = !!props.getProperty('DHAN_ACCESS_TOKEN') &&
@@ -91,11 +127,14 @@ function providerStatus_() {
       active: ready ? 'UPSTOX' : 'NSE_PUBLIC',
       live: ready,
       credentialsReady: ready,
+      tokenRejected: upstoxRejected,
       note: ready
-        ? (configured === 'YAHOO'
+        ? (configured !== 'UPSTOX'
           ? 'Upstox broker feed - activated from the configured Upstox token'
           : 'Upstox broker feed - refreshed from the broker on each scan')
-        : 'Upstox access token is missing - using NSE public quote + Yahoo candles fallback',
+        : upstoxRejected
+          ? 'Upstox rejected the access token (expired?) - using NSE public quote + Yahoo candles until a new token is added'
+          : 'Upstox access token is missing - using NSE public quote + Yahoo candles fallback',
       marketContextNote: 'NIFTY context currently uses delayed Yahoo Finance data.'
     };
   }
@@ -905,10 +944,20 @@ var UpstoxProvider_ = {
       const usable = requestPairs.filter(function (pair) { return !!pair; });
       if (!usable.length) continue;
       const requests = usable.map(function (pair) { return pair.request; });
+      let unauthorised = 0;
       UrlFetchApp.fetchAll(requests).forEach(function (resp, k) {
         const symbol = usable[k].symbol;
+        const code = resp.getResponseCode();
+        if (code === 401 || code === 403) unauthorised++;
         out[symbol] = UpstoxProvider_.parse(symbol, resp);
       });
+      if (unauthorised && unauthorised === usable.length) {
+        // The token has expired or was revoked: every request was refused.
+        PropertiesService.getScriptProperties()
+          .setProperty('UPSTOX_TOKEN_REJECTED', upstoxTokenTag_(token));
+        logLine('WARN', 'Upstox rejected the access token (HTTP 401/403). Using the free NSE + Yahoo feed until a new UPSTOX_ACCESS_TOKEN is saved.');
+        return OfficialPublicProvider_.intradayBatch(symbols);
+      }
     }
     return out;
   },
@@ -939,6 +988,12 @@ var UpstoxProvider_ = {
     }
   }
 };
+
+/** Short fingerprint of a token, so "this token was rejected" is stored without the token itself. */
+function upstoxTokenTag_(token) {
+  return Utilities.base64EncodeWebSafe(
+    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(token))).slice(0, 16);
+}
 
 function getUpstoxInstrumentMap_() {
   const props = PropertiesService.getScriptProperties();

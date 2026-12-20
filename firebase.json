@@ -1,20 +1,35 @@
 {
-  "hosting": {
-    "public": "website",
-    "ignore": ["firebase.json", "**/.*", "**/node_modules/**", "README.md"],
-    "headers": [
-      {
-        "source": "**",
-        "headers": [
-          { "key": "Cache-Control", "value": "no-cache" },
-          { "key": "X-Content-Type-Options", "value": "nosniff" },
-          { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
-        ]
-      },
-      {
-        "source": "**/*.webmanifest",
-        "headers": [{ "key": "Content-Type", "value": "application/manifest+json" }]
-      }
-    ]
-  }
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "hosting": [
+    {
+      "target": "app",
+      "public": "website",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**", "README.md"],
+      "headers": [
+        {
+          "source": "**",
+          "headers": [
+            { "key": "Cache-Control", "value": "no-cache" },
+            { "key": "X-Content-Type-Options", "value": "nosniff" },
+            { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+          ]
+        },
+        {
+          "source": "**/*.webmanifest",
+          "headers": [{ "key": "Content-Type", "value": "application/manifest+json" }]
+        }
+      ]
+    },
+    {
+      "target": "legacy",
+      "public": "website",
+      "ignore": ["**"],
+      "redirects": [
+        { "source": "/:path*", "destination": "https://nextrade-in.web.app/:path*", "type": 301 }
+      ]
+    }
+  ]
 }

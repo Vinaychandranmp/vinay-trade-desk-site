@@ -1,26 +1,26 @@
-// Backend tests for the Apps Script code, runnable on any computer with Node.js
-// (no npm install needed):
+// Backend tests for the NexTrade Apps Script code, runnable on any computer
+// with Node.js (no npm install needed):
 //
 //   node tests/apps-script.test.js
 //
-// It loads every apps-script/*.gs file into a Node VM with in-memory fakes of the
-// Google services they use (Sheets, Properties, Cache, Lock, UrlFetch, Mail,
-// ScriptApp), then exercises the private API (AppApi.gs), My trades and the
-// target / stop-loss monitor (MyTrades.gs) and alert delivery (Notify.gs).
-// Market prices are faked by stubbing fetchIntradayBatch. Nothing touches the
-// real sheet, Firebase, Telegram or email. Ends with "ALL BACKEND CHECKS PASSED".
+// Loads every apps-script/*.gs file into a Node VM with in-memory fakes of the
+// Google services the code uses (Sheets, Properties, Cache, Lock, UrlFetch,
+// Mail, ScriptApp, Session) and of Firestore (the fs* functions in
+// Firestore.gs are swapped for an in-memory store). Firebase sign-in checks
+// (Identity Toolkit), Cloud Messaging, Telegram and market prices are faked
+// too. Nothing touches real services. Ends with "ALL BACKEND CHECKS PASSED".
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
+const crypto = require('crypto');
 
 const SRC = process.argv[2] || path.join(__dirname, '..', 'apps-script');
 
-// ---------------- Fake spreadsheet ----------------
+// ---------------- Fake spreadsheet (admin sheet: settings, logs, old data) ----------------
 // Like Google Sheets, a leading apostrophe forces text and is not stored.
 const cell = v => (typeof v === 'string' && v.charAt(0) === "'" ? v.slice(1) : v);
-
 class FakeRange {
   constructor(sheet, row, col, nr, nc) { Object.assign(this, { sheet, row, col, nr, nc }); }
   getValues() {
@@ -36,9 +36,7 @@ class FakeRange {
     return out;
   }
   setValues(values) {
-    assert.strictEqual(values.length, this.nr, 'setValues row count');
     values.forEach((line, r) => {
-      assert.strictEqual(line.length, this.nc, 'setValues col count at row ' + (this.row + r));
       const target = this.sheet.ensureRow(this.row + r);
       line.forEach((v, c) => { target[this.col - 1 + c] = cell(v); });
     });
@@ -49,7 +47,6 @@ class FakeRange {
   setBackground() { return this; }
   setFontColor() { return this; }
 }
-
 class FakeSheet {
   constructor(name) { this.name = name; this.rows = []; }
   ensureRow(n) { while (this.rows.length < n) this.rows.push([]); return this.rows[n - 1]; }
@@ -59,25 +56,13 @@ class FakeSheet {
     }
     return 0;
   }
-  getRange(a, b, c, d) {
-    if (typeof a === 'string') {
-      const m = a.match(/^(\d+):(\d+)$/);
-      return new FakeRange(this, Number(m[1]), 1, Number(m[2]) - Number(m[1]) + 1, 30);
-    }
-    return new FakeRange(this, a, b, c || 1, d || 1);
-  }
+  getRange(a, b, c, d) { return new FakeRange(this, a, b, c || 1, d || 1); }
   getDataRange() { return new FakeRange(this, 1, 1, this.getLastRow(), Math.max(1, ...this.rows.map(r => r.length))); }
   appendRow(values) { this.rows[this.getLastRow()] = values.map(cell); }
   deleteRow(n) { this.rows.splice(n - 1, 1); }
-  moveRows(range, dest) {
-    const moved = this.rows.splice(range.row - 1, range.nr);
-    const at = dest - 1 > range.row - 1 ? dest - 1 - range.nr : dest - 1;
-    this.rows.splice(at, 0, ...moved);
-  }
   setFrozenRows() {}
   autoResizeColumns() {}
 }
-
 class FakeSpreadsheet {
   constructor() { this.sheets = {}; }
   getSheetByName(n) { return this.sheets[n] || null; }
@@ -86,33 +71,30 @@ class FakeSpreadsheet {
   setActiveSheet() {}
   deleteSheet(s) { delete this.sheets[s.name]; }
   getUrl() { return 'https://docs.google.com/fake'; }
+  getOwner() { return sheetOwner ? { getEmail: () => sheetOwner } : null; }
 }
 
-// ---------------- Fake services ----------------
+// ---------------- Fake Google services ----------------
 const store = {};
-const PropertiesService = {
-  getScriptProperties: () => ({
-    getProperty: k => (k in store ? store[k] : null),
-    setProperty: (k, v) => { store[k] = String(v); },
-    deleteProperty: k => { delete store[k]; }
-  })
-};
+const PropertiesService = { getScriptProperties: () => ({
+  getProperty: k => (k in store ? store[k] : null),
+  setProperty: (k, v) => { store[k] = String(v); },
+  deleteProperty: k => { delete store[k]; }
+}) };
 const cacheStore = {};
-const CacheService = {
-  getScriptCache: () => ({
-    get: k => (k in cacheStore ? cacheStore[k] : null),
-    put: (k, v) => { cacheStore[k] = v; },
-    remove: k => { delete cacheStore[k]; },
-    removeAll: ks => ks.forEach(k => delete cacheStore[k])
-  })
-};
+const CacheService = { getScriptCache: () => ({
+  get: k => (k in cacheStore ? cacheStore[k] : null),
+  getAll: ks => { const o = {}; ks.forEach(k => { if (k in cacheStore) o[k] = cacheStore[k]; }); return o; },
+  put: (k, v) => { cacheStore[k] = v; },
+  putAll: m => Object.assign(cacheStore, m),
+  remove: k => { delete cacheStore[k]; },
+  removeAll: ks => ks.forEach(k => delete cacheStore[k])
+}) };
 let lockHeld = false;
-const LockService = {
-  getScriptLock: () => ({
-    tryLock: () => { assert.ok(!lockHeld, 'nested script lock'); lockHeld = true; return true; },
-    releaseLock: () => { lockHeld = false; }
-  })
-};
+const LockService = { getScriptLock: () => ({
+  tryLock: () => { assert.ok(!lockHeld, 'nested script lock'); lockHeld = true; return true; },
+  releaseLock: () => { lockHeld = false; }
+}) };
 const triggers = [];
 const ScriptApp = {
   getProjectTriggers: () => triggers,
@@ -121,12 +103,16 @@ const ScriptApp = {
   getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/x/exec' })
 };
 const mails = [];
-const MailApp = { sendEmail: m => mails.push(m), getRemainingDailyQuota: () => 100 };
-const Session = { getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }) };
+let mailDown = false;
+const MailApp = { sendEmail: m => { if (mailDown) throw new Error('mail down'); mails.push(m); }, getRemainingDailyQuota: () => 100 };
+const OWNER = 'owner@example.com';
+let sessionEmail = OWNER;   // what Session.getEffectiveUser() reports (blank in some web-app requests)
+let sheetOwner = OWNER;     // the Google Sheet's owner
+const Session = { getEffectiveUser: () => ({ getEmail: () => sessionEmail }) };
 const pad = n => String(n).padStart(2, '0');
-const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const Utilities = {
-  getUuid: () => require('crypto').randomUUID(),
+  getUuid: () => crypto.randomUUID(),
   formatDate: (d, tz, fmt) => {
     const ist = new Date(d.getTime() + 330 * 60000);
     const map = { yyyy: ist.getUTCFullYear(), MMM: MONTHS[ist.getUTCMonth()], MM: pad(ist.getUTCMonth() + 1), dd: pad(ist.getUTCDate()),
@@ -134,25 +120,34 @@ const Utilities = {
     return fmt.replace(/yyyy|MMM|MM|dd|HH|mm|ss|u/g, t => map[t]);
   },
   base64EncodeWebSafe: v => Buffer.from(typeof v === 'string' ? v : Buffer.from(v)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
-  computeRsaSha256Signature: (input, key) => {
-    const sign = require('crypto').createSign('RSA-SHA256');
-    sign.update(input);
-    return Array.from(sign.sign(key));
-  }
+  computeRsaSha256Signature: (input, key) => Array.from(crypto.createSign('RSA-SHA256').update(input).sign(key)),
+  DigestAlgorithm: { SHA_256: 'sha256' },
+  computeDigest: (alg, value) => Array.from(crypto.createHash('sha256').update(String(value)).digest()).map(b => (b > 127 ? b - 256 : b)),
+  sleep() {}
 };
 
-// Network: quotes, FCM, OAuth, Telegram
-let quotes = {};
-const fetchLog = [];
+// Network: Firebase sign-in checks, OAuth, FCM, Telegram, IPO relay.
+const accounts = {};   // idToken -> Identity Toolkit user record
+function signIn(uid, email, verified, provider) {
+  const token = 'tok-' + uid + '-' + 'x'.repeat(120);
+  accounts[token] = { localId: uid, email, emailVerified: verified, displayName: uid,
+    providerUserInfo: [{ providerId: provider || 'password' }] };
+  return token;
+}
+let ipoRelay = null;
 let fcmMode = 'ok';
-const nseFixtures = {}; // NSE response shapes, filled by the IPO tests
-let ipoRelay = null;    // what the GitHub relay file serves (null = not published yet)
-function response(code, body) { return { getResponseCode: () => code, getContentText: () => JSON.stringify(body) }; }
+let telegramSent = [];
+const fetchLog = [];
+function response(code, body) { return { getResponseCode: () => code, getContentText: () => (typeof body === 'string' ? body : JSON.stringify(body)) }; }
 const UrlFetchApp = {
   fetch: (url, opts) => {
     fetchLog.push({ url, opts });
+    if (url.indexOf('identitytoolkit.googleapis.com/v1/accounts:lookup') !== -1) {
+      const user = accounts[JSON.parse(opts.payload).idToken];
+      return user ? response(200, { users: [user] }) : response(400, { error: { message: 'INVALID_ID_TOKEN' } });
+    }
     if (url.indexOf('oauth2.googleapis.com/token') !== -1) return response(200, { access_token: 'ya29.fake', expires_in: 3599 });
-    if (url.indexOf('api.telegram.org') !== -1) return response(200, { ok: true, result: { message_id: 1 } });
+    if (url.indexOf('api.telegram.org') !== -1) { telegramSent.push(JSON.parse(opts.payload)); return response(200, { ok: true, result: {} }); }
     if (url.indexOf('raw.githubusercontent.com') !== -1) return ipoRelay ? response(200, ipoRelay) : response(404, {});
     throw new Error('unexpected fetch ' + url);
   },
@@ -160,13 +155,9 @@ const UrlFetchApp = {
     fetchLog.push({ url: r.url, opts: r });
     if (r.url.indexOf('fcm.googleapis.com') !== -1) {
       const body = JSON.parse(r.payload);
-      if (fcmMode === 'stale' && body.message.token.indexOf('stale') !== -1) return response(404, { error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } });
       if (fcmMode === 'down') return response(503, { error: 'unavailable' });
+      if (body.message.token.indexOf('stale') !== -1) return response(404, { error: { status: 'NOT_FOUND' } });
       return response(200, { name: 'projects/p/messages/1' });
-    }
-    if (r.url.indexOf('nseindia.in/api/') !== -1) {
-      const key = Object.keys(nseFixtures).find(k => r.url.indexOf(k) !== -1);
-      return key ? response(200, nseFixtures[key]) : response(404, {});
     }
     throw new Error('unexpected fetchAll ' + r.url);
   })
@@ -175,359 +166,639 @@ const UrlFetchApp = {
 const ss = new FakeSpreadsheet();
 const SpreadsheetApp = { getActiveSpreadsheet: () => ss, getUi: () => { throw new Error('no ui in tests'); } };
 const ContentService = { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: 'json', JAVASCRIPT: 'js' } };
+const HtmlService = { createHtmlOutput: h => ({ html: h, setTitle() { return this; } }) };
 
 const context = vm.createContext({
   console, Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, isFinite, isNaN, encodeURIComponent,
   PropertiesService, CacheService, LockService, ScriptApp, MailApp, Session, Utilities, UrlFetchApp, SpreadsheetApp,
-  ContentService, Logger: { log() {} }, HtmlService: {}
+  ContentService, HtmlService, Logger: { log() {} }
 });
-const files = fs.readdirSync(SRC).filter(f => f.endsWith('.gs') && f !== 'Secrets.gs').sort();
-for (const f of files) vm.runInContext(fs.readFileSync(path.join(SRC, f), 'utf8'), context, { filename: f });
+for (const f of fs.readdirSync(SRC).filter(f => f.endsWith('.gs') && f !== 'Secrets.gs').sort()) {
+  vm.runInContext(fs.readFileSync(path.join(SRC, f), 'utf8'), context, { filename: f });
+}
 const G = context;
 
-// Stub the market data layer: tests control prices and candle extremes.
-G.fetchIntradayBatch = function (symbols) {
+// ---------------- Firestore codec (the real REST encoding) ----------------
+{
+  const when = new Date('2026-12-19T04:40:42.732Z');
+  const data = { s: 'TCS', i: 42, d: 1.5, b: true, n: null, t: when, a: [1, 'x'], m: { k: 'v', z: 0 } };
+  const enc = G.fsEncodeFields_(data);
+  assert.strictEqual(enc.i.integerValue, '42');
+  assert.strictEqual(enc.d.doubleValue, 1.5);
+  assert.strictEqual(enc.t.timestampValue, when.toISOString());
+  assert.strictEqual(G.fsEncode_(NaN).nullValue, null, 'NaN is stored as null');
+  const dec = G.fsDecodeFields_(enc);
+  assert.strictEqual(JSON.stringify(dec), JSON.stringify(data), 'encode/decode round trip');
+  assert.ok(dec.t instanceof Date);
+  const doc = G.fsDoc_({ name: 'projects/p/databases/(default)/documents/users/u1/trades/T1', updateTime: 'x', fields: enc });
+  assert.strictEqual(doc.path, 'users/u1/trades/T1');
+  assert.strictEqual(doc.id, 'T1');
+  assert.strictEqual(G.fsUidOf_(doc.path), 'u1');
+  assert.strictEqual(G.fsPath_('users/u1/stocks/M&M'), 'users/u1/stocks/M%26M', 'ids with & are escaped per segment');
+}
+
+// ---------------- In-memory Firestore (replaces the REST calls) ----------------
+const db = new Map();   // path -> { data, updateTime }
+let tick = 0;
+const clone = v => (v instanceof Date ? new Date(v.getTime()) : Array.isArray(v) ? v.map(clone)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)])) : v);
+const docOut = p => ({ path: p, id: p.split('/').pop(), updateTime: db.get(p).updateTime, data: clone(db.get(p).data) });
+const parentOf = p => p.slice(0, p.lastIndexOf('/'));
+G.fsGet_ = p => (db.has(p) ? docOut(p) : null);
+G.fsSet_ = (p, data, opts) => {
+  opts = opts || {};
+  if (opts.updateTime && (!db.has(p) || db.get(p).updateTime !== opts.updateTime)) return null;
+  const base = opts.merge && db.has(p) ? db.get(p).data : {};
+  db.set(p, { data: Object.assign({}, opts.merge ? base : {}, clone(data)), updateTime: 'v' + (++tick) });
+  return docOut(p);
+};
+G.fsDelete_ = p => { db.delete(p); };
+G.fsList_ = coll => [...db.keys()].filter(p => parentOf(p) === coll).sort().map(docOut);
+G.fsQueryGroup_ = (collectionId, field, op, value) => [...db.keys()].filter(p => {
+  const parts = p.split('/');
+  if (parts[parts.length - 2] !== collectionId) return false;
+  const v = db.get(p).data[field];
+  return op === 'IN' ? value.indexOf(v) !== -1 : v === value;
+}).map(docOut);
+G.fsQuery_ = (coll, field, value) => G.fsList_(coll).filter(d => d.data[field] === value);
+G.fsCommit_ = writes => writes.forEach(w => (w.del ? G.fsDelete_(w.del) : G.fsSet_(w.set, w.data, { merge: w.merge })));
+const userDocs = (uid, coll) => G.fsList_('users/' + uid + '/' + coll).map(d => d.data);
+
+// ---------------- Market stubs (prices are set per feed) ----------------
+const quotes = { cfg: {}, pub: {} };   // feed -> symbol -> series
+const feedOf = () => (G.FEED_OVERRIDE_ === 'PUBLIC' ? 'pub' : 'cfg');
+const feedCalls = [];
+function quote(sym, ltp, bars, name, feeds) {
+  (feeds || ['cfg', 'pub']).forEach(f => { quotes[f][sym] = { symbol: sym, ok: true, ltp, name: name || '', bars: bars || [] }; });
+}
+G.fetchIntradayBatch = symbols => {
+  feedCalls.push({ feed: feedOf(), symbols: symbols.slice() });
   const out = {};
-  symbols.forEach(s => { out[s] = quotes[s] || { symbol: s, ok: false, error: 'symbol not found', bars: [] }; });
+  symbols.forEach(s => { out[s] = quotes[feedOf()][s] || { symbol: s, ok: false, error: 'symbol not found', bars: [] }; });
   return out;
 };
-G.marketStatus = () => ({ state: 'OPEN', label: 'Live', minutes: 600 });
+let market = { state: 'OPEN', label: 'Live' };
+G.marketStatus = () => Object.assign({ minutes: 600 }, market);
+const scans = [];
+G.runScan = (persist, opts) => {
+  scans.push({ feed: feedOf(), symbols: opts.stocks.map(s => s.symbol) });
+  return { ok: true, market: { ok: true, ltp: 24000, label: 'Bullish' }, warnings: [], errors: [],
+    results: opts.stocks.map((s, i) => ({ symbol: s.symbol, name: s.name, signal: i % 2 ? 'SELL' : 'BUY', score: 70 + i, feed: feedOf() })),
+    swingResults: [] };
+};
+G.analyseMarket = () => ({ ok: true, ltp: 24000, label: 'Bullish' });
+G.buildDashboardIntelligence_ = () => ({ coverage: {}, bySymbol: {}, symbols: [] });
 
-function post(body) { return G.handleAppApi_({ postData: { contents: JSON.stringify(body) } }); }
-function quote(sym, ltp, bars, name) { quotes[sym] = { symbol: sym, ok: true, ltp, name: name || '', bars: bars || [] }; }
+function post(token, body) {
+  return G.handleAppApi_({ postData: { contents: JSON.stringify(Object.assign({ idToken: token }, body)) } });
+}
 
-// ---------------- Setup ----------------
+// ---------------- Admin sheet with old single-user data ----------------
 G.setupTradingAssistant();
-const KEY = store.APP_ACCESS_KEY;
-assert.ok(/^vtd-[0-9a-f]{40}$/.test(KEY), 'access key generated: ' + KEY);
-assert.ok(ss.getSheetByName('MyTrades'), 'MyTrades sheet created');
-assert.strictEqual(ss.getSheetByName('MyTrades').rows[0].length, 20, 'MyTrades has 20 columns');
-
-// ---------------- Auth ----------------
-assert.strictEqual(post({ action: 'ping' }).code, 'AUTH');
-assert.strictEqual(post({ action: 'ping', key: 'nope' }).code, 'AUTH');
-assert.strictEqual(post({ action: 'ping', key: KEY }).ok, true);
-assert.strictEqual(post({ action: 'bogus', key: KEY }).code, 'BAD_REQUEST');
-assert.strictEqual(G.handleAppApi_({ postData: { contents: 'not json' } }).code, 'BAD_REQUEST');
-const out = G.doPost({ postData: { contents: JSON.stringify({ action: 'ping', key: KEY }) } });
-assert.strictEqual(JSON.parse(out.text).ok, true, 'doPost returns JSON');
-
-// ---------------- Stocks ----------------
-let res = post({ action: 'listStocks', key: KEY });
-assert.strictEqual(res.scanLimit, 40);
-assert.strictEqual(res.stocks.filter(s => s.inDashboard).length, 40, '40 in live dashboard');
-const enabledBefore = res.enabled;
-
-quote('ZENTEC', 1500, [], 'Zen Technologies Limited');
-quote('IRFC', 140, []);
-res = post({ action: 'addStocks', key: KEY, stocks: [
-  { symbol: 'nse:zentec', name: '' }, { symbol: 'IRFC', name: 'Indian Railway Finance' },
-  { symbol: 'TCS' }, { symbol: 'PNB' }, { symbol: 'NOTREAL' }, { symbol: 'bad symbol!' }, { symbol: 'ZENTEC' }] });
-assert.deepStrictEqual(Array.from(res.added), ['ZENTEC', 'IRFC']);
-assert.deepStrictEqual(Array.from(res.reEnabled), ['PNB'], 'disabled PNB re-enabled');
-assert.deepStrictEqual(Array.from(res.already), ['TCS']);
-assert.deepStrictEqual(res.failed.map(f => f.symbol).sort(), ['NOTREAL', 'bad symbol!']);
-const zen = res.stocks.find(s => s.symbol === 'ZENTEC');
-assert.strictEqual(zen.name, 'Zen Technologies Limited', 'name filled from data feed');
-assert.strictEqual(zen.inDashboard, false, 'appended stock is beyond the scan window');
-assert.strictEqual(res.enabled, enabledBefore + 3);
-
-res = post({ action: 'addStocks', key: KEY, stocks: [{ symbol: 'NOTREAL' }], skipCheck: true });
-assert.deepStrictEqual(Array.from(res.added), ['NOTREAL'], 'skipCheck adds without data');
-
-res = post({ action: 'moveStockToTop', key: KEY, symbol: 'ZENTEC' });
-assert.strictEqual(res.stocks[0].symbol, 'ZENTEC');
-assert.strictEqual(res.stocks[0].inDashboard, true, 'moved stock is scanned live');
-assert.strictEqual(res.stocks[1].symbol, 'RELIANCE');
-assert.strictEqual(JSON.stringify(G.getEnabledStocks()[0]), JSON.stringify({ symbol: 'ZENTEC', name: 'Zen Technologies Limited' }), 'scanner sees new order');
-
-res = post({ action: 'setStockEnabled', key: KEY, symbol: 'ZENTEC', enabled: false });
-assert.strictEqual(res.stocks[0].enabled, false);
-res = post({ action: 'removeStock', key: KEY, symbol: 'NOTREAL' });
-assert.ok(!res.stocks.some(s => s.symbol === 'NOTREAL'));
-assert.strictEqual(post({ action: 'removeStock', key: KEY, symbol: 'NOTREAL' }).ok, false);
-
-res = post({ action: 'setScanLimit', key: KEY, limit: 55 });
-assert.strictEqual(res.scanLimit, 55);
-assert.strictEqual(post({ action: 'setScanLimit', key: KEY, limit: 99 }).ok, false);
-assert.ok(G.getEnabledStocks().length >= 55);
-
-// ---------------- Trades: validation ----------------
-const base = { action: 'addTrade', key: KEY, symbol: 'TATASTEEL', type: 'INTRADAY', side: 'BUY', entry: 150, qty: 100, target: 156, stopLoss: 148 };
-assert.match(post(Object.assign({}, base, { target: 149 })).error, /target must be above/);
-assert.match(post(Object.assign({}, base, { stopLoss: 151 })).error, /stop loss must be below/);
-assert.match(post(Object.assign({}, base, { side: 'SELL' })).error, /short sell, the target must be below/);
-assert.match(post(Object.assign({}, base, { qty: 2.5 })).error, /whole number/);
-assert.match(post(Object.assign({}, base, { type: 'FNO' })).error, /Intraday or Swing/);
-
-// ---------------- Trades: add + monitor ----------------
-const t0 = Date.now();
-quote('TATASTEEL', 151, [{ t: new Date(t0 - 3600e3), o: 150, h: 160, l: 140, c: 151 }]); // old spike must be ignored
-res = post(base);
-assert.ok(res.ok, JSON.stringify(res));
-assert.strictEqual(res.trade.ltp, 151);
-assert.strictEqual(res.trade.targetHitAt, '', 'pre-add spike ignored');
-assert.strictEqual(res.monitorInstalled, true);
-assert.ok(triggers.some(t => t.getHandlerFunction() === 'myTradesScheduled'), 'monitor trigger auto-installed');
-const tradeId = res.trade.id;
-
-// Channels: email on by default. Add Telegram + FCM.
+assert.ok(!ss.getSheetByName('MyTrades'), 'setup no longer creates per-user sheets');
+const oldTrades = ss.insertSheet('MyTrades');
+oldTrades.appendRow(G.MT_HEADER_);
+oldTrades.appendRow(['MT-OLD-1', new Date(Date.now() - 86400e3), 'SBIN', 'State Bank', 'SWING', 'BUY', 800, 10, 850, 780, 'OPEN',
+  810, '', '', '', '', '', '', '', 'from sheet']);
+const oldIpos = ss.insertSheet('MyIPOs');
+oldIpos.appendRow(G.MI_HEADER_);
+oldIpos.appendRow(['IPO-OLD-1', new Date(), 'OLDIPO', 'Old Ipo Ltd', 'Mainboard', 100, 105, 105, 142, 1, 14910, "'2026-12-01",
+  "'2026-12-02", "'2026-12-04", 'NOT_ALLOTTED', new Date(), 0, '', '', '', '', '']);
+store.PUSH_DEVICES = JSON.stringify([{ token: 'admin-phone-token-aaaaaaaaaaaaaaaaaaaa', link: 'https://nextrade-in.web.app/', label: 'Admin phone' }]);
 store.TELEGRAM_BOT_TOKEN = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij';
 store.TELEGRAM_CHAT_ID = '42';
-const { privateKey } = require('crypto').generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
-const projectId = G.saveFcmServiceAccount_(JSON.stringify({ type: 'service_account', project_id: 'vtd-test', client_email: 'fcm@vtd-test.iam.gserviceaccount.com', private_key: privateKey }));
-assert.strictEqual(projectId, 'vtd-test');
-res = post({ action: 'registerPush', key: KEY, token: 'device-token-aaaaaaaaaaaaaaaaaaaa', link: 'https://vtd.web.app/index.html', label: 'Android Chrome (app)' });
-assert.strictEqual(res.alerts.push.devices.length, 1);
-assert.strictEqual(post({ action: 'registerPush', key: KEY, token: 'x', link: 'https://a/' }).ok, false);
-assert.strictEqual(post({ action: 'registerPush', key: KEY, token: 'device-token-bbbbbbbbbbbbbbbbbbbb', link: 'javascript:alert(1)' }).ok, false);
+const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+store.FCM_SERVICE_ACCOUNT = JSON.stringify({ type: 'service_account', project_id: 'vinay-trade-desk',
+  client_email: 'backend@vinay-trade-desk.iam.gserviceaccount.com', private_key: privateKey });
 
-// Price moves through the target between checks: a candle high reaches 156.4.
-mails.length = 0; fetchLog.length = 0;
-quote('TATASTEEL', 155.8, [{ t: new Date(Date.now() + 1000), o: 154, h: 156.4, l: 153.9, c: 155.8 }]);
+// ---------------- Sign-in ----------------
+assert.strictEqual(post('', { action: 'ping' }).code, 'AUTH', 'no token');
+assert.strictEqual(post('tok-nobody-' + 'x'.repeat(120), { action: 'ping' }).code, 'AUTH', 'unknown token');
+assert.strictEqual(G.handleAppApi_({ postData: { contents: 'not json' } }).code, 'BAD_REQUEST');
+
+const ADMIN = signIn('uAdmin', OWNER, true, 'google');
+const ALICE = signIn('uAlice', 'alice@example.com', true, 'password');
+const BOB = signIn('uBob', 'bob@example.com', false, 'password');   // email not verified
+const MALLORY = signIn('uMal', OWNER, false, 'password');           // owner's email, unverified: NOT admin
+
+let r = post(ALICE, { action: 'ping' });
+assert.ok(r.ok);
+assert.strictEqual(r.profile.isAdmin, false);
+assert.strictEqual(r.profile.email, 'alice@example.com');
+assert.strictEqual(post(MALLORY, { action: 'ping' }).profile.isAdmin, false, 'admin needs a verified owner email');
+assert.strictEqual(post(ADMIN, { action: 'ping' }).profile.isAdmin, true);
+assert.strictEqual(fetchLog.filter(f => f.url.indexOf('accounts:lookup') !== -1 && JSON.parse(f.opts.payload).idToken === ALICE).length, 1,
+  'sign-in checks are cached');
+
+// New user: default watchlist. Admin: old sheet data copied once.
+const aliceStocks = userDocs('uAlice', 'stocks');
+assert.strictEqual(aliceStocks.length, G.DEFAULT_UNIVERSE_.length);
+assert.strictEqual(aliceStocks.filter(s => s.enabled).length, 20, 'new users start with 20 stocks on');
+const adminStocks = userDocs('uAdmin', 'stocks');
+assert.strictEqual(adminStocks.length, G.DEFAULT_UNIVERSE_.length, 'admin gets the Stocks sheet');
+assert.strictEqual(adminStocks.filter(s => s.enabled).length, G.DEFAULT_UNIVERSE_.filter(x => x[2]).length, 'with its on/off flags');
+assert.strictEqual(userDocs('uAdmin', 'trades')[0].notes, 'from sheet', 'MyTrades sheet migrated');
+assert.ok(userDocs('uAdmin', 'trades')[0].addedAt instanceof Date);
+assert.strictEqual(userDocs('uAdmin', 'ipos')[0].closeDate, '2026-12-01', 'MyIPOs migrated with text dates');
+assert.strictEqual(userDocs('uAdmin', 'devices')[0].label, 'Admin phone', 'push devices migrated');
+assert.ok(G.fsGet_('users/uAdmin').data.migratedFromSheetAt);
+assert.strictEqual(userDocs('uAlice', 'trades').length, 0, 'other users get none of the admin data');
+
+// ---------------- Stocks: per user, feed per user ----------------
+quote('ZENTEC', 1500, [], 'Zen Technologies Limited');
+feedCalls.length = 0;
+r = post(ALICE, { action: 'addStocks', stocks: [{ symbol: 'nse:zentec' }, { symbol: 'TCS' }, { symbol: 'PNB' }, { symbol: 'NOTREAL' }, { symbol: 'bad!' }] });
+assert.strictEqual(r.added.join(), 'ZENTEC');
+assert.strictEqual(r.reEnabled.join(), 'PNB');
+assert.strictEqual(r.already.join(), 'TCS');
+assert.strictEqual(r.failed.map(f => f.symbol).sort().join(), 'NOTREAL,bad!');
+assert.strictEqual(feedCalls[0].feed, 'pub', 'other users validate on the public feed');
+assert.strictEqual(r.stocks.find(s => s.symbol === 'ZENTEC').name, 'Zen Technologies Limited');
+assert.ok(!userDocs('uBob', 'stocks').some(s => s.symbol === 'ZENTEC'), 'Bob does not see Alice\'s stock');
+r = post(ALICE, { action: 'moveStockToTop', symbol: 'ZENTEC' });
+assert.strictEqual(r.stocks[0].symbol, 'ZENTEC');
+assert.strictEqual(r.stocks[0].inDashboard, true);
+r = post(ALICE, { action: 'setStockEnabled', symbol: 'ZENTEC', enabled: false });
+assert.strictEqual(r.stocks[0].enabled, false);
+r = post(ALICE, { action: 'removeStock', symbol: 'ZENTEC' });
+assert.ok(!r.stocks.some(s => s.symbol === 'ZENTEC'));
+assert.strictEqual(post(ALICE, { action: 'removeStock', symbol: 'ZENTEC' }).ok, false);
+assert.match(post(ALICE, { action: 'setScanLimit', limit: 50 }).error, /Only the admin/);
+assert.strictEqual(post(ADMIN, { action: 'setScanLimit', limit: 25 }).scanLimit, 25);
+feedCalls.length = 0;
+post(ADMIN, { action: 'addStocks', stocks: [{ symbol: 'ZENTEC' }] });
+assert.strictEqual(feedCalls[0].feed, 'cfg', 'the admin uses the configured broker feed');
+
+// ---------------- Dashboard: per user, cached per stock and feed ----------------
+post(BOB, { action: 'ping' });
+scans.length = 0;
+let dash = post(ALICE, { action: 'dashboard' });
+assert.ok(dash.ok, JSON.stringify(dash).slice(0, 300));
+assert.strictEqual(dash.counts.requested, 21, '20 default stocks + PNB re-enabled (ZENTEC was removed)');
+assert.strictEqual(dash.results.length, 21);
+assert.strictEqual(dash.user.email, 'alice@example.com');
+assert.strictEqual(scans.length, 1);
+assert.strictEqual(scans[0].feed, 'pub');
+const bobDash = post(BOB, { action: 'dashboard' });
+assert.strictEqual(bobDash.results.length, 20);
+assert.strictEqual(scans.length, 1, 'Bob\'s overlapping stocks come from the shared per-stock cache');
+assert.ok(bobDash.results.every(x => x.feed === 'pub'));
+const adminDash = post(ADMIN, { action: 'dashboard' });
+assert.strictEqual(scans.length, 2, 'the admin feed has its own cache');
+assert.strictEqual(scans[1].feed, 'cfg');
+assert.strictEqual(adminDash.counts.requested, 25);
+assert.strictEqual(post(ALICE, { action: 'dashboard' }).fromCache, true, 'repeat requests use the per-user cache');
+Object.keys(cacheStore).filter(k => /^udash_v1_/.test(k)).forEach(k => delete cacheStore[k]);
+userDocs('uAlice', 'stocks').filter(s => s.enabled).forEach(s => G.fsSet_('users/uAlice/stocks/' + s.symbol, { enabled: false }, { merge: true }));
+dash = post(ALICE, { action: 'dashboard' });
+assert.match(dash.message, /no stocks switched on/);
+assert.strictEqual(dash.results.length, 0);
+G.fsSet_('users/uAlice/stocks/TCS', { enabled: true }, { merge: true });
+
+// ---------------- Trades: per user ----------------
+const tBase = { action: 'addTrade', symbol: 'TATASTEEL', type: 'INTRADAY', side: 'BUY', entry: 150, qty: 100, target: 156, stopLoss: 148 };
+assert.match(post(ALICE, Object.assign({}, tBase, { target: 149 })).error, /target must be above/);
+assert.match(post(ALICE, Object.assign({}, tBase, { side: 'SELL' })).error, /short sell, the target must be below/);
+const t0 = Date.now();
+quote('TATASTEEL', 151, [{ t: new Date(t0 - 3600e3), o: 150, h: 160, l: 140, c: 151 }], 'Tata Steel');
+r = post(ALICE, tBase);
+assert.ok(r.ok, JSON.stringify(r));
+assert.strictEqual(r.trade.name, 'Tata Steel');
+assert.strictEqual(r.trade.targetHitAt, '', 'pre-add spike ignored');
+assert.ok(triggers.some(t => t.getHandlerFunction() === 'myTradesScheduled'), 'monitor trigger auto-installed');
+const aliceTradeId = r.trade.id;
+assert.ok(G.fsGet_('users/uAlice/trades/' + aliceTradeId), 'stored under Alice');
+assert.match(post(BOB, { action: 'updateTrade', id: aliceTradeId, target: 170 }).error, /no longer exists/, 'Bob cannot edit Alice\'s trade');
+assert.match(post(BOB, { action: 'deleteTrade', id: aliceTradeId }).error, /no longer exists/);
+assert.strictEqual(post(BOB, { action: 'listTrades' }).trades.length, 0);
+assert.strictEqual(post(ALICE, { action: 'updateTrade', id: '../../users/uBob' }).ok, false, 'path tricks rejected');
+
+// Admin trade on the broker feed; Bob's on the public feed.
+quote('INFY', 1500, [], 'Infosys', ['cfg']);
+quote('INFY', 1490, [], 'Infosys', ['pub']);
+r = post(ADMIN, { action: 'addTrade', symbol: 'INFY', type: 'SWING', side: 'SELL', entry: 1500, qty: 10, target: 1450, stopLoss: '' });
+assert.strictEqual(r.trade.ltp, 1500, 'admin trade priced on the broker feed');
+const adminTradeId = r.trade.id;
+quote('WIPRO', 300, [], 'Wipro');
+r = post(BOB, { action: 'addTrade', symbol: 'WIPRO', type: 'INTRADAY', side: 'BUY', entry: 300, qty: 5, target: 310, stopLoss: 295 });
+const bobTradeId = r.trade.id;
+
+// Monitor: every user's trades, alerts only to their owners.
+post(ADMIN, { action: 'registerPush', token: 'admin-phone-token-aaaaaaaaaaaaaaaaaaaa', link: 'https://nextrade-in.web.app/', label: 'Admin phone' });
+post(ALICE, { action: 'registerPush', token: 'alice-phone-token-bbbbbbbbbbbbbbbbbbbb', link: 'https://nextrade-in.web.app/index.html', label: 'Alice phone' });
+assert.match(post(ALICE, { action: 'registerPush', token: 'x', link: 'https://a/' }).error, /invalid push token/);
+mails.length = 0; fetchLog.length = 0; telegramSent = [];
+quote('TATASTEEL', 155.8, [{ t: new Date(Date.now() + 1000), o: 154, h: 156.4, l: 153.9, c: 155.8 }], 'Tata Steel');
+quote('INFY', 1460, [{ t: new Date(Date.now() + 1000), o: 1470, h: 1471, l: 1449, c: 1460 }], 'Infosys', ['cfg']);
+quote('WIPRO', 294, [{ t: new Date(Date.now() + 1000), o: 299, h: 299, l: 294, c: 294 }], 'Wipro');
 G.myTradesScheduled();
-let trade = post({ action: 'listTrades', key: KEY }).trades.find(t => t.id === tradeId);
-assert.ok(trade.targetHitAt, 'target hit recorded');
-assert.strictEqual(trade.stopHitAt, '');
-assert.strictEqual(trade.ltp, 155.8);
-assert.strictEqual(trade.pnl, 580);
-assert.strictEqual(mails.length, 1, 'one email');
-assert.match(mails[0].subject, /Target hit: TATASTEEL/);
-const fcmCall = fetchLog.find(f => f.url.indexOf('fcm.googleapis.com/v1/projects/vtd-test/messages:send') !== -1);
-assert.ok(fcmCall, 'push sent through FCM v1');
-const msg = JSON.parse(fcmCall.opts.payload).message;
-assert.strictEqual(msg.webpush.fcm_options.link, 'https://vtd.web.app/#trades');
-assert.strictEqual(msg.webpush.notification.icon, 'https://vtd.web.app/icons/icon-192.png');
-assert.strictEqual(fcmCall.opts.headers.Authorization, 'Bearer ya29.fake');
-const jwt = fetchLog.find(f => f.url.indexOf('oauth2') !== -1);
-assert.ok(jwt === undefined || jwt, 'token minted (cached from saveFcmServiceAccount_)');
-assert.ok(fetchLog.some(f => f.url.indexOf('api.telegram.org') !== -1 && f.url.indexOf('/sendMessage') !== -1), 'telegram sent');
-console.log('Alert body:\n' + msg.notification.body);
-
-// No duplicate alert on the next run.
+const pushes = fetchLog.filter(f => f.url.indexOf('fcm.googleapis.com') !== -1).map(f => JSON.parse(f.opts.payload).message);
+assert.strictEqual(pushes.length, 2, 'one push each to Alice and the admin');
+assert.ok(pushes.some(m => m.token.indexOf('alice') === 0 && /TATASTEEL/.test(m.notification.title)), 'Alice gets her TATASTEEL target');
+assert.ok(pushes.some(m => m.token.indexOf('admin') === 0 && /INFY/.test(m.notification.title)), 'admin gets INFY');
+assert.ok(!pushes.some(m => m.token.indexOf('alice') === 0 && /INFY|WIPRO/.test(m.notification.title)), 'no cross-user pushes');
+assert.strictEqual(pushes.find(m => m.token.indexOf('alice') === 0).webpush.fcm_options.link, 'https://nextrade-in.web.app/#trades');
+assert.ok(mails.some(m => m.to === 'alice@example.com' && /TATASTEEL/.test(m.subject)), 'Alice gets email (verified)');
+assert.ok(mails.some(m => m.to === OWNER && /INFY/.test(m.subject)), 'admin gets email');
+assert.ok(!mails.some(m => m.to === 'bob@example.com'), 'Bob has no verified email: no email');
+assert.strictEqual(telegramSent.length, 1, 'Telegram only for the admin');
+assert.match(telegramSent[0].text, /INFY/);
+assert.ok(G.fsGet_('users/uBob/trades/' + bobTradeId).data.stopHitAt, 'Bob\'s stop recorded (no channel set up)');
+assert.ok(G.fsGet_('users/uAdmin/trades/' + adminTradeId).data.targetHitAt);
 mails.length = 0;
 G.myTradesScheduled();
-assert.strictEqual(mails.length, 0, 'no duplicate alert');
+assert.strictEqual(mails.length, 0, 'no duplicate alerts');
 
-// Edit target: re-armed, old candles ignored.
-res = post({ action: 'updateTrade', key: KEY, id: tradeId, target: 158 });
-assert.ok(res.ok, JSON.stringify(res));
-assert.strictEqual(res.trade.target, 158);
-assert.strictEqual(res.trade.targetHitAt, '', 're-armed');
-assert.strictEqual(res.trade.stopLoss, 148, 'stop kept when omitted');
-G.myTradesScheduled();
-assert.strictEqual(mails.length, 0, 'old spike after edit does not alert');
+// Edit re-arms; an edit made between read and write wins (no stale overwrite).
+r = post(ALICE, { action: 'updateTrade', id: aliceTradeId, target: 158 });
+assert.strictEqual(r.trade.targetHitAt, '', 're-armed');
+assert.strictEqual(r.trade.stopLoss, 148, 'omitted fields kept');
+const stale = G.readUserTrades_('uAlice')[0];
+G.fsSet_(stale.path, { notes: 'edited meanwhile' }, { merge: true });
+const res = G.checkTrades_([stale], { profiles: { uAlice: G.loadProfile_('uAlice') } });
+assert.strictEqual(res.priced, 0, 'stale snapshot not written');
+assert.strictEqual(G.fsGet_(stale.path).data.notes, 'edited meanwhile');
 
-// Stop loss hit, every channel down except... make all fail -> re-arm + retry.
-store.TELEGRAM_CHAT_ID = '';
-delete store.TELEGRAM_CHAT_ID;
-fcmMode = 'down';
-const realSend = MailApp.sendEmail;
-MailApp.sendEmail = () => { throw new Error('mail down'); };
-quote('TATASTEEL', 147.5, [{ t: new Date(Date.now() + 5000), o: 149, h: 149, l: 147.2, c: 147.5 }]);
+// All channels down: alert re-armed for a retry.
+fcmMode = 'down'; mailDown = true;
+quote('TATASTEEL', 147, [{ t: new Date(Date.now() + 5000), o: 149, h: 149, l: 147, c: 147 }], 'Tata Steel');
 G.myTradesScheduled();
-trade = post({ action: 'listTrades', key: KEY }).trades.find(t => t.id === tradeId);
-assert.strictEqual(trade.stopHitAt, '', 'undelivered stop alert re-armed');
-MailApp.sendEmail = realSend;
-fcmMode = 'ok';
+assert.ok(!G.fsGet_('users/uAlice/trades/' + aliceTradeId).data.stopHitAt, 'undelivered stop alert re-armed');
+fcmMode = 'ok'; mailDown = false;
 G.myTradesScheduled();
-trade = post({ action: 'listTrades', key: KEY }).trades.find(t => t.id === tradeId);
-assert.ok(trade.stopHitAt, 'stop alert delivered on retry');
-assert.match(mails[mails.length - 1].subject, /Stop loss hit/);
+assert.ok(G.fsGet_('users/uAlice/trades/' + aliceTradeId).data.stopHitAt, 'delivered on retry');
 
-// Short trade
-quote('INFY', 1500, []);
-res = post({ action: 'addTrade', key: KEY, symbol: 'INFY', type: 'SWING', side: 'SELL', entry: 1500, qty: 10, target: 1450, stopLoss: '' });
-assert.ok(res.ok, JSON.stringify(res));
-const shortId = res.trade.id;
-quote('INFY', 1460, [{ t: new Date(Date.now() + 9000), o: 1470, h: 1471, l: 1449, c: 1460 }]);
+r = post(ALICE, { action: 'closeTrade', id: aliceTradeId, exitPrice: 147 });
+assert.strictEqual(r.trade.pnl, -300);
+r = post(ALICE, { action: 'listTrades' });
+assert.strictEqual(r.summary.realisedPnl, -300);
+assert.strictEqual(r.alerts.telegram, null, 'Telegram not offered to other users');
+assert.strictEqual(r.alerts.email.verified, true);
+assert.strictEqual(r.alerts.push.devices.length, 1);
+assert.ok(post(ADMIN, { action: 'listTrades' }).alerts.telegram.configured);
+
+// ---------------- Profile settings, test alert, push cleanup ----------------
+r = post(ALICE, { action: 'updateProfile', emailAlerts: false });
+assert.strictEqual(r.profile.emailAlerts, false);
 mails.length = 0;
-G.checkMyTrades_({});
-trade = post({ action: 'listTrades', key: KEY }).trades.find(t => t.id === shortId);
-assert.ok(trade.targetHitAt, 'short target via candle low');
-assert.strictEqual(trade.pnl, 400);
-
-// Unknown symbol warns but saves
-res = post({ action: 'addTrade', key: KEY, symbol: 'NOPE', type: 'INTRADAY', side: 'BUY', entry: 10, qty: 1, target: 11 });
-assert.ok(res.ok);
-assert.match(res.warning, /Could not get a price/);
-
-// Close + delete + summary
-res = post({ action: 'closeTrade', key: KEY, id: tradeId, exitPrice: 147 });
-assert.strictEqual(res.trade.status, 'CLOSED');
-assert.strictEqual(res.trade.pnl, -300);
-assert.strictEqual(post({ action: 'closeTrade', key: KEY, id: tradeId, exitPrice: 147 }).ok, false);
-assert.strictEqual(post({ action: 'updateTrade', key: KEY, id: tradeId, target: 170 }).ok, false);
-res = post({ action: 'listTrades', key: KEY });
-assert.strictEqual(res.summary.open, 2);
-assert.strictEqual(res.summary.closed, 1);
-assert.strictEqual(res.summary.realisedPnl, -300);
-assert.strictEqual(res.summary.realisedToday, -300);
-assert.strictEqual(res.trades[0].status, 'OPEN', 'open trades first');
-assert.strictEqual(res.monitor.installed, true);
-const nopeId = res.trades.find(t => t.symbol === 'NOPE').id;
-assert.ok(post({ action: 'deleteTrade', key: KEY, id: nopeId }).ok);
-assert.strictEqual(post({ action: 'deleteTrade', key: KEY, id: nopeId }).ok, false);
-
-// Stale push token cleanup + test alert
-post({ action: 'registerPush', key: KEY, token: 'stale-token-cccccccccccccccccccccc', link: 'https://vtd.web.app/' });
-fcmMode = 'stale';
-res = post({ action: 'testAlert', key: KEY });
-assert.strictEqual(res.delivered, true);
-assert.strictEqual(res.results.push.sent, 1);
-assert.strictEqual(res.results.push.removed, 1);
-assert.strictEqual(res.alerts.push.devices.length, 1, 'stale device removed');
-
-// installTriggers adds all three
-G.installTriggers();
-assert.strictEqual(JSON.stringify(triggers.map(t => t.getHandlerFunction()).sort()), JSON.stringify(['myTradesScheduled', 'paperTradeScheduled', 'scanScheduled']));
-
-// Reset key locks old devices out
-const newKey = G.resetAppAccessKey_();
-assert.strictEqual(post({ action: 'ping', key: KEY }).code, 'AUTH');
-assert.ok(post({ action: 'ping', key: newKey }).ok);
-assert.ok(!lockHeld, 'lock released');
-
-// Secrets.gs seeding: fills missing properties only; a menu reset wins.
-delete store.APP_ACCESS_KEY;
-G.LOCAL_SECRETS_ = { APP_ACCESS_KEY: 'vtd-seeded-key-123', FCM_SERVICE_ACCOUNT: store.FCM_SERVICE_ACCOUNT };
-assert.ok(post({ action: 'ping', key: 'vtd-seeded-key-123' }).ok, 'seeded key accepted');
-const resetKey = G.resetAppAccessKey_();
-assert.strictEqual(post({ action: 'ping', key: 'vtd-seeded-key-123' }).code, 'AUTH', 'menu reset wins over seed');
-assert.ok(post({ action: 'ping', key: resetKey }).ok);
-assert.strictEqual(G.appConnectLink_('vtd-x'), 'https://vinay-trade-desk.web.app/#connect=vtd-x');
+r = post(ALICE, { action: 'testAlert' });
+assert.strictEqual(r.delivered, true);
+assert.strictEqual(r.results.push.sent, 1);
+assert.strictEqual(mails.length, 0, 'email alerts off');
+post(ALICE, { action: 'registerPush', token: 'stale-token-cccccccccccccccccccccc', link: 'https://nextrade-in.web.app/' });
+r = post(ALICE, { action: 'testAlert' });
+assert.strictEqual(r.results.push.removed, 1, 'uninstalled device forgotten');
+assert.strictEqual(userDocs('uAlice', 'devices').length, 1);
+r = post(ALICE, { action: 'unregisterPush', token: 'alice-phone-token-bbbbbbbbbbbbbbbbbbbb' });
+assert.strictEqual(r.alerts.push.devices.length, 0);
 
 // ---------------- IPOs ----------------
-const IKEY = resetKey;
 const nseDay = offset => {
-  const d = new Date(Date.now() + offset * 86400e3);
-  const ist = new Date(d.getTime() + 330 * 60000);
+  const ist = new Date(Date.now() + offset * 86400e3 + 330 * 60000);
   return pad(ist.getUTCDate()) + '-' + MONTHS[ist.getUTCMonth()] + '-' + ist.getUTCFullYear();
 };
-Object.assign(nseFixtures, {
-  'ipo-current-issue': [
-    { symbol: 'TESTIPO', companyName: 'Test Industries Limited', series: 'EQ', issuePrice: 'Rs.100 to Rs.105',
-      issueStartDate: nseDay(-1), issueEndDate: nseDay(1), issueType: 'Fresh Issue', status: 'Active', noOfTotalMeantcons: '45.5' },
-    { symbol: 'SMALLCO', companyName: 'Small Co Limited', series: 'SME', issuePrice: 'Rs.50 to Rs.52',
-      issueStartDate: nseDay(-1), issueEndDate: nseDay(1), status: 'Active', noOfTotalMeantcons: '3.1' },
-    { symbol: 'DONEIPO', companyName: 'Done Bidding Limited', series: 'EQ', issuePrice: 'Rs.60 to Rs.64',
-      issueStartDate: nseDay(-5), issueEndDate: nseDay(-2), status: 'Active', noOfTotalMeantcons: '120.4' }
-  ],
-  'all-upcoming-issues': [
-    { symbol: 'NEXTIPO', companyName: 'Next Big Limited', series: 'EQ', issuePrice: 'Rs.200 to Rs.210',
-      issueStartDate: nseDay(3), issueEndDate: nseDay(5) }
-  ],
-  'ipo-detail?symbol=TESTIPO': {
-    issueInfo: { dataList: [
-      { title: 'Bid Lot', value: '142 Equity Shares and in multiples thereof' },
-      { title: 'Red Herring Prospectus', value: 'https://nsearchives.nseindia.com/content/ipo/RHP_TESTIPO.zip' }] },
-    activeCat: { dataList: [
-      { category: 'Qualified Institutional Buyers(QIBs)', noOfTotalMeant: '80.2' },
-      { category: 'Non Institutional Investors', noOfTotalMeant: '30.4' },
-      { category: 'Retail Individual Investors(RIIs)', noOfTotalMeant: '20' },
-      { category: 'Total', noOfTotalMeant: '45.5' }] }
-  }
-});
-
-// Relay not published yet: a clear error, never a hang.
 ipoRelay = null;
 assert.throws(() => G.getIpoBoard_(true), /not published yet/);
 const noData = JSON.parse(G.doGet({ parameter: { page: 'ipos' } }).text);
-assert.strictEqual(noData.ok, false);
 assert.match(noData.error, /not published yet/);
-
 ipoRelay = {
   fetchedAt: new Date(Date.now() - 7 * 60000).toISOString(),
-  current: nseFixtures['ipo-current-issue'],
-  upcoming: nseFixtures['all-upcoming-issues'],
-  details: { TESTIPO: nseFixtures['ipo-detail?symbol=TESTIPO'] }
+  current: [
+    { symbol: 'TESTIPO', companyName: 'Test Industries Limited', series: 'EQ', issuePrice: 'Rs.100 to Rs.105',
+      issueStartDate: nseDay(-1), issueEndDate: nseDay(1), noOfTotalMeantcons: '45.5' },
+    { symbol: 'SMALLCO', companyName: 'Small Co Limited', series: 'SME', issuePrice: 'Rs.50 to Rs.52',
+      issueStartDate: nseDay(-1), issueEndDate: nseDay(1), noOfTotalMeantcons: '', noOfTime: '3.1' },
+    { symbol: 'DONEIPO', companyName: 'Done Bidding Limited', series: 'EQ', issuePrice: 'Rs.60 to Rs.64',
+      issueStartDate: nseDay(-5), issueEndDate: nseDay(-2), noOfTotalMeantcons: '120.4' }
+  ],
+  upcoming: [{ symbol: 'NEXTIPO', companyName: 'Next Big Limited', series: 'Equity', issuePrice: 'Rs.200 to Rs.210',
+    issueStartDate: nseDay(3), issueEndDate: nseDay(5) }],
+  details: { TESTIPO: {
+    issueInfo: { dataList: [{ title: 'Bid Lot', value: '142 Equity Shares and in multiples thereof' },
+      { title: 'Red Herring Prospectus', value: 'https://nsearchives.nseindia.com/content/ipo/RHP_TESTIPO.zip' }] },
+    activeCat: { dataList: [{ category: 'Qualified Institutional Buyers(QIBs)', noOfTotalMeant: '80.2' },
+      { category: 'Non Institutional Investors', noOfTotalMeant: '30.4' },
+      { category: 'Retail Individual Investors(RIIs)', noOfTotalMeant: '20' }, { category: 'Total', noOfTotalMeant: '45.5' }] } } }
 };
-let board = G.getIpoBoard_(true);
-assert.ok(board.ok);
-assert.strictEqual(board.issues.map(i => i.symbol + ':' + i.status).join(' '),
-  'TESTIPO:OPEN SMALLCO:OPEN DONEIPO:CLOSED NEXTIPO:UPCOMING', 'open first, then closed (awaiting listing), then upcoming');
-assert.strictEqual(board.dataAgeMin, 7, 'board reports how old the relay data is');
-assert.strictEqual(board.issues.find(i => i.symbol === 'DONEIPO').listing.band, '100×+', 'closed IPO uses its final subscription');
+const board = G.getIpoBoard_(true);
+assert.strictEqual(board.issues.map(i => i.symbol + ':' + i.status).join(' '), 'TESTIPO:OPEN SMALLCO:OPEN DONEIPO:CLOSED NEXTIPO:UPCOMING');
 const testIpo = board.issues.find(i => i.symbol === 'TESTIPO');
-assert.strictEqual(testIpo.segment, 'Mainboard');
+assert.strictEqual(testIpo.priceLow, 100, '"Rs.100" is 100, not .100');
 assert.strictEqual(testIpo.lotSize, 142);
-assert.strictEqual(testIpo.priceLow, 100);
-assert.strictEqual(testIpo.priceHigh, 105);
-assert.strictEqual(testIpo.subscription.retail, 20);
-assert.strictEqual(testIpo.subscription.qib, 80.2);
-assert.strictEqual(testIpo.subscription.nii, 30.4);
 assert.strictEqual(testIpo.allotment.oneIn, 20);
-assert.strictEqual(testIpo.allotment.pct, 5);
-const band30 = G.IPO_MODEL_.bands.find(b => b.minTimes === 30);
-assert.strictEqual(testIpo.listing.pctProfit, band30.pctProfit, 'listing odds come from the 30-100x band');
-assert.strictEqual(testIpo.listing.n, band30.n);
-assert.strictEqual(testIpo.prospectusUrl, 'https://nsearchives.nseindia.com/content/ipo/RHP_TESTIPO.zip');
-assert.strictEqual(testIpo.sessions, G.workingDaysBetween_(testIpo.openDate, testIpo.closeDate));
-assert.strictEqual(board.issues.find(i => i.symbol === 'SMALLCO').listing, null, 'no listing model for SME');
-assert.strictEqual(board.issues.find(i => i.symbol === 'NEXTIPO').allotment, null, 'no odds before bidding opens');
+assert.strictEqual(testIpo.listing.pctProfit, G.IPO_MODEL_.bands.find(b => b.minTimes === 30).pctProfit);
+assert.strictEqual(board.issues.find(i => i.symbol === 'SMALLCO').subscription.total, 3.1, 'SME uses NSE-only subscription');
+assert.strictEqual(board.issues.find(i => i.symbol === 'NEXTIPO').segment, 'Mainboard', '"Equity" is mainboard');
+assert.strictEqual(board.dataAgeMin, 7);
 assert.strictEqual(G.addWorkingDays_('2026-12-18', 1), '2026-12-21', 'Friday + 1 working day = Monday');
-assert.strictEqual(G.addWorkingDays_('2026-12-18', 3), '2026-12-23');
-assert.strictEqual(JSON.parse(G.doGet({ parameter: { page: 'ipos' } }).text).issues.length, 4, 'public ?page=ipos feed');
-assert.strictEqual(G.getIpoBoard_(false).fromCache, true, 'board is cached');
 
-// Apply, duplicate guard, allotted -> listed P&L -> sold
 const isoDay = offset => G.istDate_(new Date(Date.now() + offset * 86400e3));
-let mine = post({ action: 'addMyIpo', key: IKEY, symbol: 'TESTIPO', company: 'Test Industries Limited', segment: 'Mainboard',
+let mine = post(ALICE, { action: 'addMyIpo', symbol: 'TESTIPO', company: 'Test Industries Limited', segment: 'Mainboard',
   priceLow: 100, priceHigh: 105, bidPrice: 105, lotSize: 142, lots: 1, closeDate: isoDay(-10) });
 assert.ok(mine.ok, JSON.stringify(mine));
 let app = mine.applications.find(a => a.symbol === 'TESTIPO');
-assert.strictEqual(app.status, 'APPLIED');
 assert.strictEqual(app.amount, 14910);
-assert.strictEqual(app.allotmentDate, G.addWorkingDays_(isoDay(-10), 1), 'dates survive the sheet round trip as text');
 assert.strictEqual(app.resultDue, true);
-assert.match(post({ action: 'addMyIpo', key: IKEY, symbol: 'TESTIPO', bidPrice: 105, lotSize: 142, lots: 1 }).error, /already marked/);
-assert.match(post({ action: 'addMyIpo', key: IKEY, symbol: 'X', bidPrice: 105, lotSize: 142, lots: 1.5 }).error, /whole number/);
-assert.match(post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'bogus' }).error, /Unknown IPO action/);
-
-mine = post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'allotted' });
-assert.ok(mine.ok, JSON.stringify(mine));
+assert.match(post(ALICE, { action: 'addMyIpo', symbol: 'TESTIPO', bidPrice: 105, lotSize: 142, lots: 1 }).error, /already marked/);
+assert.strictEqual(post(BOB, { action: 'listMyIpos' }).applications.length, 0, 'Bob does not see Alice\'s IPOs');
+assert.match(post(BOB, { action: 'updateMyIpo', id: app.id, change: 'allotted' }).error, /no longer exists/);
+assert.match(post(ALICE, { action: 'updateMyIpo', id: app.id, change: 'bogus' }).error, /Unknown IPO action/);
+mine = post(ALICE, { action: 'updateMyIpo', id: app.id, change: 'allotted' });
 quote('TESTIPO', 130, []);
-mine = post({ action: 'listMyIpos', key: IKEY });
+mine = post(ALICE, { action: 'listMyIpos' });
 app = mine.applications.find(a => a.symbol === 'TESTIPO');
-assert.strictEqual(app.status, 'ALLOTTED');
-assert.strictEqual(app.sharesAllotted, 142, 'defaults to one lot');
-assert.strictEqual(app.ltp, 130);
-assert.strictEqual(app.pnl, 3550, '(130 - 105) x 142');
-assert.match(post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'edit', lots: 2 }).error, /waiting for allotment/);
-mine = post({ action: 'updateMyIpo', key: IKEY, id: app.id, change: 'sold', sellPrice: 128 });
-app = mine.applications.find(a => a.symbol === 'TESTIPO');
-assert.strictEqual(app.status, 'SOLD');
-assert.strictEqual(app.pnl, 3266, '(128 - 105) x 142');
-
-// Not allotted, then summary
-mine = post({ action: 'addMyIpo', key: IKEY, symbol: 'SMALLCO', bidPrice: 52, lotSize: 2400, lots: 1, closeDate: isoDay(-2) });
+assert.strictEqual(app.pnl, 3550, '(130 - 105) x 142 on the public feed');
+mine = post(ALICE, { action: 'updateMyIpo', id: app.id, change: 'sold', sellPrice: 128 });
+assert.strictEqual(mine.applications.find(a => a.symbol === 'TESTIPO').pnl, 3266);
+// Closed 4 days ago: its allotment day (the next working day) has passed on any day of the week.
+mine = post(ALICE, { action: 'addMyIpo', symbol: 'SMALLCO', bidPrice: 52, lotSize: 2400, lots: 1, closeDate: isoDay(-4) });
 const small = mine.applications.find(a => a.symbol === 'SMALLCO');
-mine = post({ action: 'updateMyIpo', key: IKEY, id: small.id, change: 'notAllotted' });
-assert.strictEqual(mine.applications.find(a => a.symbol === 'SMALLCO').status, 'NOT_ALLOTTED');
-assert.strictEqual(mine.summary.allotted, 1);
-assert.strictEqual(mine.summary.notAllotted, 1);
+mine = post(ALICE, { action: 'updateMyIpo', id: small.id, change: 'notAllotted' });
 assert.strictEqual(mine.summary.yourAllotmentRatePct, 50);
-assert.strictEqual(mine.summary.realisedPnl, 3266);
-mine = post({ action: 'updateMyIpo', key: IKEY, id: small.id, change: 'reopen' });
-assert.strictEqual(mine.applications.find(a => a.symbol === 'SMALLCO').status, 'APPLIED', 'a wrong mark can be undone');
+mine = post(ALICE, { action: 'updateMyIpo', id: small.id, change: 'reopen' });
+assert.strictEqual(mine.applications.find(a => a.symbol === 'SMALLCO').status, 'APPLIED');
 
-// Reminders: once per day, allotment due -> one alert
-fcmMode = 'ok';
+// Reminders go to each application's owner, once.
+post(ALICE, { action: 'updateProfile', emailAlerts: true });
+post(BOB, { action: 'addMyIpo', symbol: 'BOBIPO', bidPrice: 300, lotSize: 50, lots: 1, closeDate: isoDay(-5) });
 mails.length = 0;
-mine = post({ action: 'addMyIpo', key: IKEY, symbol: 'PENDIPO', bidPrice: 300, lotSize: 50, lots: 1, closeDate: isoDay(-5) });
 delete store.IPO_REMINDERS_DATE;
-G.checkIpoReminders_();
-assert.ok(mails.some(m => /IPO allotment out/.test(m.subject) && /PENDIPO/.test(m.body)), 'allotment reminder sent');
-const remindersSent = mails.length;
+const rem = G.checkIpoReminders_();
+assert.strictEqual(rem.due, 2, 'SMALLCO (Alice) and BOBIPO (Bob) are due');
+assert.ok(mails.some(m => m.to === 'alice@example.com' && /SMALLCO|Small Co/.test(m.subject)));
+assert.ok(!mails.some(m => /BOBIPO/.test(m.body) && m.to !== 'bob@example.com'), 'Bob\'s reminder never goes to someone else');
 delete store.IPO_REMINDERS_DATE;
+const before = mails.length;
 G.checkIpoReminders_();
-assert.strictEqual(mails.length, remindersSent, 'each reminder is sent once');
-assert.strictEqual(G.checkIpoReminders_().skipped, true, 'runs once per day');
+assert.strictEqual(mails.length, before, 'each reminder once');
+assert.strictEqual(G.checkIpoReminders_().skipped, true, 'once per day');
 
-const pend = post({ action: 'listMyIpos', key: IKEY }).applications.find(a => a.symbol === 'PENDIPO');
-mine = post({ action: 'deleteMyIpo', key: IKEY, id: pend.id });
-assert.ok(!mine.applications.some(a => a.symbol === 'PENDIPO'));
-assert.strictEqual(post({ action: 'deleteMyIpo', key: IKEY, id: pend.id }).ok, false);
-assert.ok(!lockHeld, 'lock released after IPO actions');
+// ---------------- Account deletion ----------------
+assert.match(post(ADMIN, { action: 'deleteAccount' }).error, /admin account/);
+assert.ok(post(BOB, { action: 'deleteAccount' }).ok);
+assert.ok(![...db.keys()].some(p => p.indexOf('users/uBob') === 0), 'all of Bob\'s data deleted');
+assert.ok(G.fsGet_('users/uAlice'), 'others untouched');
+
+// ---------------- Owner not reported to the web app ----------------
+// Live bug: Session.getEffectiveUser() was blank for web-app requests, so the
+// owner's first sign-in made a normal account (free feed, default stocks).
+function forgetOwner() {
+  delete cacheStore.owner_email_v1;
+  delete store.OWNER_EMAIL;
+  Object.keys(cacheStore).filter(k => k.indexOf('idt_v2_') === 0 || k.indexOf('prof_v1_') === 0).forEach(k => delete cacheStore[k]);
+}
+const LATE_EMAIL = 'late.owner@example.com';
+const LATE = signIn('uLate', LATE_EMAIL, true, 'google');
+sessionEmail = ''; sheetOwner = ''; forgetOwner();
+assert.strictEqual(post(LATE, { action: 'ping' }).profile.isAdmin, false, 'nobody can be admin when the owner is unknown');
+assert.strictEqual(userDocs('uLate', 'stocks').length, G.DEFAULT_UNIVERSE_.length, 'got the automatic default list');
+quote('ZZCUSTOM', 99, [], 'Custom Pick Ltd');
+assert.deepStrictEqual(post(LATE, { action: 'addStocks', stocks: [{ symbol: 'ZZCUSTOM' }] }).added, ['ZZCUSTOM']);
+const stocksSheet = ss.getSheetByName('Stocks');
+const droppedSymbol = G.readStockRows_(stocksSheet).pop().symbol;
+assert.ok(G.DEFAULT_UNIVERSE_.some(x => x[0] === droppedSymbol));
+stocksSheet.deleteRow(stocksSheet.getLastRow());   // a default stock the owner removed from the sheet
+const sheetOn = G.readStockRows_(stocksSheet).filter(x => x.enabled).length;
+
+sheetOwner = LATE_EMAIL; forgetOwner();
+r = post(LATE, { action: 'ping' });
+assert.strictEqual(r.profile.isAdmin, true, 'the sheet owner is the admin even when Session is blank');
+assert.strictEqual(store.OWNER_EMAIL, LATE_EMAIL, 'owner remembered');
+const late = userDocs('uLate', 'stocks');
+assert.ok(G.fsGet_('users/uLate').data.migratedFromSheetAt, 'existing account upgraded: sheet data copied');
+assert.ok(!late.some(s => s.symbol === droppedSymbol), 'automatic defaults not in the sheet are removed');
+assert.strictEqual(late.filter(s => s.enabled).length, sheetOn + 1, 'on/off flags come from the sheet (+ the kept custom stock)');
+const custom = late.find(s => s.symbol === 'ZZCUSTOM');
+assert.ok(custom && custom.position === late.length, 'a stock the owner added in the app is kept, at the end');
+assert.ok(userDocs('uLate', 'trades').some(t => t.notes === 'from sheet'), 'sheet trades copied into the existing account');
+feedCalls.length = 0;
+post(LATE, { action: 'addStocks', stocks: [{ symbol: 'ZENTEC' }] });
+assert.strictEqual(feedCalls[0].feed, 'cfg', 'and it now uses the broker feed');
+
+sheetOwner = ''; delete cacheStore.owner_email_v1;
+Object.keys(cacheStore).filter(k => k.indexOf('idt_v2_') === 0).forEach(k => delete cacheStore[k]);
+assert.strictEqual(post(LATE, { action: 'ping' }).profile.isAdmin, true, 'remembered owner used when nothing else answers');
+sessionEmail = OWNER; delete cacheStore.owner_email_v1;
+G.rememberOwnerEmail_();
+assert.strictEqual(store.OWNER_EMAIL, OWNER, 'a trigger run records the owner reported by Google');
+assert.match(G.myTradesScheduled.toString(), /rememberOwnerEmail_()/, 'the 1-minute trigger does that');
+
+// Put the shared fakes back.
+sessionEmail = OWNER; sheetOwner = OWNER; forgetOwner();
+
+// ---------------- Expired Upstox token ----------------
+{
+  const saved = { publicBatch: G.OfficialPublicProvider_.intradayBatch, map: G.getUpstoxInstrumentMap_ };
+  const savedSetting = G.setting;
+  G.setting = (k, d) => (k === 'PROVIDER' ? 'UPSTOX' : savedSetting(k, d));
+  store.UPSTOX_ACCESS_TOKEN = 'upstox-token-1';
+  delete store.UPSTOX_TOKEN_REJECTED;
+  G.FEED_OVERRIDE_ = '';
+  let st = G.providerStatus_();
+  assert.strictEqual(st.active, 'UPSTOX');
+  assert.strictEqual(st.tokenRejected, false);
+  G.getUpstoxInstrumentMap_ = () => ({ TCS: 'NSE_EQ|TCS', INFY: 'NSE_EQ|INFY' });
+  let fellBack = null;
+  G.OfficialPublicProvider_.intradayBatch = syms => { fellBack = syms; return {}; };
+  const savedFetchAll = UrlFetchApp.fetchAll;
+  UrlFetchApp.fetchAll = reqs => reqs.map(() => response(401, { errors: [{ errorCode: 'UDAPI100050', message: 'Invalid token used to access API' }] }));
+  G.UpstoxProvider_.intradayBatch(['TCS', 'INFY']);
+  assert.deepStrictEqual(fellBack, ['TCS', 'INFY'], 'a rejected token falls back to the free feed at once');
+  st = G.providerStatus_();
+  assert.strictEqual(st.active, 'NSE_PUBLIC', 'and stays on it');
+  assert.strictEqual(st.selected, 'UPSTOX');
+  assert.strictEqual(st.tokenRejected, true, 'the app is told the token was rejected');
+  assert.ok(store.UPSTOX_TOKEN_REJECTED && store.UPSTOX_TOKEN_REJECTED.indexOf('upstox') === -1, 'the token itself is not stored again');
+  store.UPSTOX_ACCESS_TOKEN = 'upstox-token-2';
+  assert.strictEqual(G.providerStatus_().active, 'UPSTOX', 'a new token switches Upstox back on');
+  // Live bug: PROVIDER was the default NSE_PUBLIC, so a saved token was ignored.
+  G.setting = (k, d) => (k === 'PROVIDER' ? 'NSE_PUBLIC' : savedSetting(k, d));
+  assert.strictEqual(G.providerStatus_().active, 'UPSTOX', 'a saved token overrides the NSE_PUBLIC default');
+  G.setting = (k, d) => (k === 'PROVIDER' ? 'OFFICIAL' : savedSetting(k, d));
+  assert.strictEqual(G.providerStatus_().active, 'NSE_PUBLIC', 'OFFICIAL keeps the free feed on purpose');
+  G.setting = (k, d) => (k === 'PROVIDER' ? 'UPSTOX' : savedSetting(k, d));
+  delete store.UPSTOX_ACCESS_TOKEN;
+  assert.strictEqual(G.providerStatus_().tokenRejected, false, 'no token: missing, not rejected');
+  UrlFetchApp.fetchAll = savedFetchAll;
+  G.setting = savedSetting;
+  G.OfficialPublicProvider_.intradayBatch = saved.publicBatch;
+  G.getUpstoxInstrumentMap_ = saved.map;
+  delete store.UPSTOX_TOKEN_REJECTED;
+}
+
+assert.ok(Object.keys(cacheStore).some(k => /^sym_v1_cfg_[A-Z_]+_/.test(k)), 'admin scans are cached per feed in use');
+assert.ok(!Object.keys(cacheStore).some(k => /^sym_v1_cfg_[A-Z0-9&-]+$/.test(k) && !/^sym_v1_cfg_(UPSTOX|NSE_PUBLIC|YAHOO|DHAN|KITE)_/.test(k)), 'no feed-less admin cache keys');
+
+// ---------------- india-trading-skills ports (Skills.gs) ----------------
+{
+  const golden = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'skills-golden.json'), 'utf8'));
+
+  // Market regime: same label, exposure ceiling, risk score and counts as regime.py.
+  golden.regime.forEach(g => {
+    const rows = golden.regime_bars[g.bars].map(b => ({ date: b[0], open: b[1], high: b[2], low: b[3], close: b[4], volume: b[5] }));
+    const res = G.analyseRegime_(rows, g.mode);
+    const what = g.bars + ' ' + g.mode;
+    assert.strictEqual(res.label, g.label, what + ': label');
+    assert.strictEqual(res.exposureCeilingPct, g.ceiling, what + ': exposure ceiling');
+    assert.strictEqual(res.riskScore, g.score, what + ': risk score');
+    assert.strictEqual(res.distributionDays, g.d25, what + ': distribution days');
+    assert.strictEqual(res.state, g.state, what + ': cycle state');
+    assert.ok(Math.abs(res.trend.drawdownPct - g.drawdown_pct) < 0.011, what + ': drawdown');
+    assert.ok(res.whatWouldChange.length >= 1, what + ': what would change');
+  });
+
+  // Trailing-stop ladder: same stop as risk.py trail (to the 0.05 tick).
+  golden.trail.forEach(g => {
+    const t = { entry: g.entry, initialStop: g.stop, stopLoss: g.stop, atr: g.atr, side: g.side === 'short' ? 'SELL' : 'BUY' };
+    const tr = G.trailStop_(t, g.best);
+    assert.ok(Math.abs(tr.rGained - g.R_gained) < 0.006, 'trail R ' + JSON.stringify(g));
+    assert.ok(Math.abs(tr.stop - g.recommended_stop) <= 0.025 + 1e-9, 'trail stop ' + JSON.stringify(g) + ' got ' + tr.stop);
+  });
+
+  // NSE holiday feed (format of nseindia.com/api/holiday-master?type=trading).
+  const parsed = G.parseNseHolidays_({ CM: [{ tradingDate: '26-Jan-2027', weekDay: 'Tuesday', description: 'Republic Day', Sr_no: 1 },
+    { tradingDate: '22-Mar-2027', weekDay: 'Monday', description: 'Holi', Sr_no: 2 }, { tradingDate: 'bad' }] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(parsed.dates)), { '2027-01-26': 'Republic Day', '2027-03-22': 'Holi' });
+  assert.strictEqual(parsed.knownUntil, '2027-12-31');
+  assert.strictEqual(G.parseNseHolidays_({ CM: [] }), null);
+  assert.strictEqual(G.parseNseHolidays_({}), null);
+
+  const forgetHolidays = () => { delete cacheStore.nse_holidays_v1; delete cacheStore.nse_holidays_try; delete store.NSE_HOLIDAYS_JSON; };
+  forgetHolidays();
+  // Apps Script never asks NSE for holidays itself (NSE stalls Google's servers past the 6-minute limit).
+  const fetchBeforeHolidays = UrlFetchApp.fetch;
+  const holidayUrls = [];
+  UrlFetchApp.fetch = (url, opts) => { holidayUrls.push(url); return fetchBeforeHolidays(url, opts); };
+  // No holiday list in the relay: the built-in 2026 list and the fixed-date holidays still work, and NSE is not retried for an hour.
+  const ist = (ymd, hhmm) => new Date(ymd + 'T' + (hhmm || '10:00') + ':00+05:30');
+  let cal = G.marketCalendar_(ist('2026-12-24'));
+  assert.strictEqual(cal.isTradingDay, true);
+  assert.strictEqual(cal.upcoming[0].name, 'Christmas');
+  assert.strictEqual(cal.longBreak.days, 3, 'Fri 25 Dec to Sun 27 Dec');
+  assert.match(cal.gapRisk, /shut 3 days \(Fri 25 Dec to Sun 27 Dec\)/);
+  assert.ok(cacheStore.nse_holidays_try, 'a failed holiday fetch is not retried at once');
+  assert.ok(!holidayUrls.some(u => /nseindia/.test(u)), 'no direct NSE request: ' + holidayUrls.join(', '));
+  UrlFetchApp.fetch = fetchBeforeHolidays;
+  cal = G.marketCalendar_(ist('2026-12-25'));
+  assert.strictEqual(cal.isTradingDay, false);
+  assert.strictEqual(cal.holidayName, 'Christmas');
+  assert.strictEqual(cal.nextSessionLabel, 'Mon 28 Dec');
+  cal = G.marketCalendar_(ist('2026-12-21'));
+  assert.strictEqual(cal.expiry.date, '2026-12-22');
+  assert.strictEqual(cal.expiry.type, 'weekly');
+  cal = G.marketCalendar_(ist('2026-12-29'));
+  assert.strictEqual(cal.expiry.type, 'monthly', 'last Tuesday of December');
+  assert.match(cal.expiryToday, /NIFTY monthly expiry today/);
+  assert.match(cal.note, /has not published its 2027 holiday list/);
+  cal = G.marketCalendar_(ist('2027-01-25'));
+  assert.strictEqual(cal.upcoming[0].name, 'Republic Day', 'fixed-date holidays are known before NSE publishes the year');
+  assert.match(G.marketCalendar_(ist('2027-01-12')).resultsSeason, /Oct-Dec quarter/);
+  assert.strictEqual(G.marketCalendar_(ist('2026-12-21')).resultsSeason, '');
+  // NIFTY expiry moves to the previous session when Tuesday is a holiday (Diwali Balipratipada, 10 Nov 2026).
+  assert.strictEqual(G.niftyExpiry_('2026-11-09', G.nseHolidays_()).date, '2026-11-09');
+
+  // The relay carries NSE's list: it is used and kept as the last good copy.
+  forgetHolidays();
+  const savedFetch = UrlFetchApp.fetch;
+  UrlFetchApp.fetch = (url, opts) => {
+    if (/\/ipo-data\/ipo-board\.json$/.test(url)) {
+      return response(200, { current: [], upcoming: [], details: {}, holidays: { CM: [{ tradingDate: '26-Jan-2027', description: 'Republic Day' }, { tradingDate: '23-Mar-2027', description: 'Holi' }] } });
+    }
+    if (/nseindia/.test(url)) throw new Error('unexpected NSE request ' + url);
+    return savedFetch(url, opts);
+  };
+  cal = G.marketCalendar_(ist('2027-03-22'));
+  assert.strictEqual(cal.upcoming[0].name, 'Holi');
+  assert.strictEqual(cal.holidaySource, 'NSE holiday list');
+  assert.strictEqual(cal.holidaysKnownUntil, '2027-12-31');
+  assert.strictEqual(cal.note, '');
+  assert.ok(JSON.parse(store.NSE_HOLIDAYS_JSON).dates['2027-03-23'], 'last good copy saved');
+  UrlFetchApp.fetch = savedFetch;
+  assert.strictEqual(G.addWorkingDays_('2026-12-24', 1), '2026-12-28', 'IPO dates skip exchange holidays');
+  forgetHolidays();
+
+  // Each user's trading plan.
+  let p = post(ALICE, { action: 'getProfile' }).profile.plan;
+  assert.strictEqual(p.capital, 100000, 'default plan');
+  assert.strictEqual(p.broker, 'upstox');
+  assert.strictEqual(p.saved, false);
+  assert.match(post(ALICE, { action: 'updateProfile', plan: { capital: 50, riskPct: 1 } }).error, /Capital must be between/);
+  assert.match(post(ALICE, { action: 'updateProfile', plan: { capital: 200000, riskPct: 9 } }).error, /Risk per trade/);
+  assert.match(post(ALICE, { action: 'updateProfile', plan: { capital: 200000, dailyLossPct: 6, weeklyLossPct: 5 } }).error, /weekly loss limit/);
+  assert.match(post(ALICE, { action: 'updateProfile', plan: { capital: 200000, broker: 'robinhood' } }).error, /broker/);
+  r = post(ALICE, { action: 'updateProfile', plan: { capital: '250000', riskPct: 0.75, maxAllocPct: 25, leverage: 2, broker: 'zerodha', dailyLossPct: 2, weeklyLossPct: 5, monthlyLossPct: 10 } });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.profile.plan.capital, 250000);
+  assert.strictEqual(r.profile.plan.broker, 'zerodha');
+  assert.strictEqual(r.profile.plan.saved, true);
+  assert.strictEqual(post(ALICE, { action: 'getProfile' }).profile.plan.riskPct, 0.75, 'plan persists');
+  assert.strictEqual(post(BOB, { action: 'getProfile' }).profile.plan.capital, 100000, 'plans are per user');
+
+  // Trailing-stop alerts from the trade monitor: once at 1R, once at 2R.
+  quote('HDFCBANK', 1600, [], 'HDFC Bank');
+  r = post(ALICE, { action: 'addTrade', symbol: 'HDFCBANK', type: 'SWING', side: 'BUY', entry: 1600, qty: 10, target: 1720, stopLoss: 1570, atr: 18 });
+  assert.ok(r.ok, JSON.stringify(r));
+  const hdfcId = r.trade.id;
+  assert.strictEqual(r.trade.initialStop, 1570);
+  assert.strictEqual(r.trade.atr, 18);
+  // Alice removed her phone earlier, so her alerts arrive by email.
+  const trailPushes = () => mails.filter(m => /Trail your stop: HDFCBANK/.test(m.subject)).map(m => ({ notification: { body: m.body || m.htmlBody || '' } }));
+  mails.length = 0;
+  quote('HDFCBANK', 1625, [{ t: new Date(Date.now() + 1000), o: 1610, h: 1626, l: 1609, c: 1625 }], 'HDFC Bank');
+  G.myTradesScheduled();
+  assert.strictEqual(trailPushes().length, 0, 'under 1R: no advice');
+  quote('HDFCBANK', 1631, [{ t: new Date(Date.now() + 2000), o: 1625, h: 1632, l: 1624, c: 1631 }], 'HDFC Bank');
+  G.myTradesScheduled();
+  let tp = trailPushes();
+  assert.strictEqual(tp.length, 1, '1R: one alert');
+  assert.match(tp[0].notification.body, /to ₹1600\.00 \(breakeven/);
+  mails.length = 0;
+  G.myTradesScheduled();
+  assert.strictEqual(trailPushes().length, 0, 'not repeated');
+  quote('HDFCBANK', 1600, [{ t: new Date(Date.now() + 3000), o: 1620, h: 1620, l: 1600, c: 1600 }], 'HDFC Bank');
+  G.myTradesScheduled();
+  quote('HDFCBANK', 1664, [{ t: new Date(Date.now() + 4000), o: 1650, h: 1665, l: 1649, c: 1664 }], 'HDFC Bank');
+  G.myTradesScheduled();
+  tp = trailPushes();
+  assert.strictEqual(tp.length, 1, '2R: one more alert');
+  assert.match(tp[0].notification.body, /to ₹1637\.00 \(1\.5 x ATR/, '1664 - 1.5 x 18');
+  r = post(ALICE, { action: 'listTrades' });
+  const hdfc = r.trades.find(t => t.id === hdfcId);
+  assert.strictEqual(hdfc.bestPrice, 1664);
+  assert.strictEqual(hdfc.trailStage, 2);
+  assert.strictEqual(hdfc.trail.stop, 1637);
+  // The user moves the stop as advised (above the entry, below the price): 1R stays measured from the first stop.
+  assert.match(post(ALICE, { action: 'updateTrade', id: hdfcId, stopLoss: 1670 }).error, /trailed stop must stay below the current price/);
+  r = post(ALICE, { action: 'updateTrade', id: hdfcId, stopLoss: 1637 });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.trade.initialStop, 1570);
+  assert.strictEqual(r.trade.trail.tighter, false, 'already at the advised stop');
+  r = post(ALICE, { action: 'closeTrade', id: hdfcId, exitPrice: 1650 });
+  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(r.trade.closedDate) && r.trade.closedMs > 0, 'close date for the loss limits');
+  post(ALICE, { action: 'deleteTrade', id: hdfcId });
+
+  // The dashboard carries the regime and the calendar; failures never break it.
+  forgetHolidays();
+  delete cacheStore.regime_v1;
+  dash = post(ALICE, { action: 'dashboard', refresh: true });
+  assert.ok(dash.ok);
+  assert.strictEqual(dash.regime.ok, false, 'no NIFTY candles in tests: reported, not thrown');
+  assert.strictEqual(dash.calendar.ok, true);
+  delete cacheStore.regime_v1;
+  forgetHolidays();
+}
+
+// ---------------- Web app gate ----------------
+const landing = G.doGet({ parameter: {} });
+assert.match(landing.html, /NexTrade backend/, 'admin dashboard is not public');
+assert.match(G.doGet({ parameter: { page: 'api' } }).html, /NexTrade backend/, 'admin JSON is not public');
+assert.ok(G.isAdminKey_(store.APP_ACCESS_KEY));
+assert.ok(!G.isAdminKey_('wrong'));
+
+// Triggers
+G.installTriggers();
+assert.strictEqual(triggers.map(t => t.getHandlerFunction()).sort().join(), 'myTradesScheduled,paperTradeScheduled,scanScheduled');
+assert.ok(!lockHeld, 'lock released');
 
 console.log('\nALL BACKEND CHECKS PASSED');

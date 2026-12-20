@@ -1,5 +1,13 @@
 {
   "projects": {
     "default": "vinay-trade-desk"
+  },
+  "targets": {
+    "vinay-trade-desk": {
+      "hosting": {
+        "app": ["nextrade-in"],
+        "legacy": ["vinay-trade-desk"]
+      }
+    }
   }
 }

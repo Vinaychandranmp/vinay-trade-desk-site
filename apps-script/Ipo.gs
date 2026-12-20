@@ -234,15 +234,58 @@ function ipoSegment_(series) {
 }
 
 // =====================================================================
-// My IPO applications (private API)
+// My IPO applications (each user's own: users/{uid}/ipos/{id})
 // =====================================================================
 
-function myIposSheet_() {
-  const ss = ss_();
-  return ss.getSheetByName(CONFIG.SHEETS.MY_IPOS) ||
-    createSheet_(ss, CONFIG.SHEETS.MY_IPOS, MI_HEADER_, []);
+var IPO_ID_PATTERN_ = /^[A-Za-z0-9&._-]{1,150}$/;
+
+function ipoAppPath_(uid, id) {
+  return 'users/' + uid + '/ipos/' + id;
 }
 
+function ipoAppFromDoc_(doc) {
+  const d = doc.data || {};
+  return {
+    path: doc.path,
+    uid: fsUidOf_(doc.path),
+    updateTime: doc.updateTime,
+    id: String(d.id || doc.id),
+    addedAt: asDate_(d.addedAt),
+    symbol: String(d.symbol || '').trim().toUpperCase(),
+    company: String(d.company || '').trim(),
+    segment: String(d.segment || '').trim(),
+    priceLow: asNumber_(d.priceLow),
+    priceHigh: asNumber_(d.priceHigh),
+    bidPrice: asNumber_(d.bidPrice),
+    lotSize: asNumber_(d.lotSize),
+    lots: asNumber_(d.lots),
+    amount: asNumber_(d.amount),
+    closeDate: dateText_(d.closeDate),
+    allotmentDate: dateText_(d.allotmentDate),
+    listingDate: dateText_(d.listingDate),
+    status: String(d.status || 'APPLIED').trim().toUpperCase(),
+    statusAt: asDate_(d.statusAt),
+    sharesAllotted: asNumber_(d.sharesAllotted),
+    allotPrice: asNumber_(d.allotPrice),
+    sellPrice: asNumber_(d.sellPrice),
+    pnl: asNumber_(d.pnl),
+    notes: String(d.notes || ''),
+    reminded: String(d.reminded || '')
+  };
+}
+
+function readUserIpos_(uid) {
+  return fsList_('users/' + uid + '/ipos').map(ipoAppFromDoc_).filter(function (a) { return a.id; });
+}
+
+function findUserIpo_(uid, id) {
+  const appId = String(id || '').trim();
+  if (!IPO_ID_PATTERN_.test(appId)) return null;
+  const doc = fsGet_(ipoAppPath_(uid, appId));
+  return doc ? ipoAppFromDoc_(doc) : null;
+}
+
+/** The admin's old MyIPOs sheet (migration only). */
 function readMyIpos_(sheet) {
   if (sheet.getLastRow() < 2) return [];
   return sheet.getRange(2, 1, sheet.getLastRow() - 1, MI_HEADER_.length).getValues()
@@ -277,8 +320,8 @@ function readMyIpos_(sheet) {
     .filter(function (a) { return a.id; });
 }
 
-function api_listMyIpos_() {
-  const apps = readMyIpos_(myIposSheet_());
+function api_listMyIpos_(ctx) {
+  const apps = readUserIpos_(ctx.uid);
   const today = istDate_(new Date());
 
   // Current price for allotted shares that have listed.
@@ -345,7 +388,7 @@ function api_listMyIpos_() {
 }
 
 /** Records an application: body {symbol, company, segment, priceLow, priceHigh, bidPrice, lotSize, lots, closeDate, notes}. */
-function api_addMyIpo_(body) {
+function api_addMyIpo_(ctx, body) {
   const symbol = cleanSymbol_(body.symbol);
   if (!symbol || !/^[A-Z0-9&-]{1,25}$/.test(symbol)) return { ok: false, error: 'Enter the IPO symbol, for example APPLCONTNR.' };
   const lotSize = positiveNumber_(body.lotSize);
@@ -357,38 +400,38 @@ function api_addMyIpo_(body) {
   const closeDate = isoDateOrBlank_(body.closeDate);
   if (body.closeDate && !closeDate) return { ok: false, error: 'Closing date must look like 2026-12-21.' };
 
-  const sheet = myIposSheet_();
-  const existing = readMyIpos_(sheet).filter(function (a) {
+  const existing = readUserIpos_(ctx.uid).filter(function (a) {
     return a.symbol === symbol && a.status === 'APPLIED';
   })[0];
   if (existing) return { ok: false, error: 'You already marked ' + symbol + ' as applied. Edit that application instead.' };
 
   const now = new Date();
-  const row = MI_HEADER_.map(function () { return ''; });
-  const set = function (name, value) { row[MI_COL[name] - 1] = value == null ? '' : value; };
-  set('Id', 'IPO' + Utilities.formatDate(now, 'Asia/Kolkata', 'yyyyMMddHHmmss') + '-' + symbol);
-  set('AddedAt', now);
-  set('Symbol', symbol);
-  set('Company', String(body.company || symbol).trim().slice(0, 100));
-  set('Segment', String(body.segment || '').trim().slice(0, 20));
-  set('PriceLow', positiveNumber_(body.priceLow));
-  set('PriceHigh', positiveNumber_(body.priceHigh));
-  set('BidPrice', bidPrice);
-  set('LotSize', lotSize);
-  set('Lots', lots);
-  set('Amount', roundPrice(bidPrice * lotSize * lots));
-  // Leading apostrophe stores the dates as text, so Sheets never converts
-  // them into date cells in its own time zone.
-  set('CloseDate', closeDate ? "'" + closeDate : '');
-  set('AllotmentDate', closeDate ? "'" + addWorkingDays_(closeDate, 1) : '');
-  set('ListingDate', closeDate ? "'" + addWorkingDays_(closeDate, 3) : '');
-  set('Status', 'APPLIED');
-  set('StatusAt', now);
-  set('Notes', String(body.notes || '').trim().slice(0, 300));
-
-  withScriptLock_(function () { sheet.appendRow(row); });
-  logLine('INFO', 'IPO application recorded: ' + symbol);
-  return api_listMyIpos_();
+  const id = 'IPO' + Utilities.formatDate(now, 'Asia/Kolkata', 'yyyyMMddHHmmss') + '-' + symbol;
+  fsSet_(ipoAppPath_(ctx.uid, id), {
+    id: id,
+    addedAt: now,
+    symbol: symbol,
+    company: String(body.company || symbol).trim().slice(0, 100),
+    segment: String(body.segment || '').trim().slice(0, 20),
+    priceLow: positiveNumber_(body.priceLow),
+    priceHigh: positiveNumber_(body.priceHigh),
+    bidPrice: bidPrice,
+    lotSize: lotSize,
+    lots: lots,
+    amount: roundPrice(bidPrice * lotSize * lots),
+    closeDate: closeDate,
+    allotmentDate: closeDate ? addWorkingDays_(closeDate, 1) : '',
+    listingDate: closeDate ? addWorkingDays_(closeDate, 3) : '',
+    status: 'APPLIED',
+    statusAt: now,
+    sharesAllotted: null,
+    allotPrice: null,
+    sellPrice: null,
+    pnl: null,
+    notes: String(body.notes || '').trim().slice(0, 300),
+    reminded: ''
+  });
+  return api_listMyIpos_(ctx);
 }
 
 /**
@@ -396,76 +439,59 @@ function api_addMyIpo_(body) {
  *   change: allotted | notAllotted | withdrawn | sold | reopen | edit
  * ("change", not "action": every request's "action" already names the API call.)
  */
-function api_updateMyIpo_(body) {
-  const sheet = myIposSheet_();
-  let error = '';
-  withScriptLock_(function () {
-    const a = readMyIpos_(sheet).filter(function (x) { return x.id === String(body.id || ''); })[0];
-    if (!a) { error = 'That IPO application no longer exists.'; return; }
-    const put = function (name, value) { sheet.getRange(a.row, MI_COL[name]).setValue(value == null ? '' : value); };
-    const now = new Date();
-    switch (String(body.change || '')) {
-      case 'allotted': {
-        const shares = positiveNumber_(body.sharesAllotted) || a.lotSize;
-        const price = positiveNumber_(body.allotPrice) || a.bidPrice || a.priceHigh;
-        if (!shares || Math.round(shares) !== shares) { error = 'Enter how many shares were allotted.'; return; }
-        if (!price) { error = 'Enter the allotment price.'; return; }
-        put('Status', 'ALLOTTED'); put('StatusAt', now);
-        put('SharesAllotted', shares); put('AllotPrice', price);
-        put('SellPrice', ''); put('PnL', '');
-        return;
-      }
-      case 'notAllotted':
-        put('Status', 'NOT_ALLOTTED'); put('StatusAt', now);
-        put('SharesAllotted', 0); put('PnL', '');
-        return;
-      case 'withdrawn':
-        put('Status', 'WITHDRAWN'); put('StatusAt', now);
-        return;
-      case 'sold': {
-        if (a.status !== 'ALLOTTED') { error = 'Only allotted shares can be marked as sold.'; return; }
-        const sell = positiveNumber_(body.sellPrice);
-        if (!sell) { error = 'Enter the price you sold at.'; return; }
-        const cost = a.allotPrice || a.bidPrice || a.priceHigh;
-        put('Status', 'SOLD'); put('StatusAt', now);
-        put('SellPrice', sell);
-        put('PnL', roundPrice((sell - cost) * (a.sharesAllotted || 0)));
-        return;
-      }
-      case 'reopen':
-        put('Status', 'APPLIED'); put('StatusAt', now);
-        put('SharesAllotted', ''); put('AllotPrice', ''); put('SellPrice', ''); put('PnL', '');
-        return;
-      case 'edit': {
-        if (a.status !== 'APPLIED') { error = 'Only applications still waiting for allotment can be edited.'; return; }
-        const lots = body.lots == null ? a.lots : positiveNumber_(body.lots);
-        const bid = body.bidPrice == null ? a.bidPrice : positiveNumber_(body.bidPrice);
-        if (!lots || Math.round(lots) !== lots) { error = 'Lots must be a whole number, 1 or more.'; return; }
-        if (!bid) { error = 'Enter the price you bid.'; return; }
-        put('Lots', lots); put('BidPrice', bid);
-        put('Amount', roundPrice(bid * (a.lotSize || 0) * lots));
-        if (body.notes != null) put('Notes', String(body.notes).trim().slice(0, 300));
-        return;
-      }
-      default:
-        error = 'Unknown IPO action.';
+function api_updateMyIpo_(ctx, body) {
+  const a = findUserIpo_(ctx.uid, body.id);
+  if (!a) return { ok: false, error: 'That IPO application no longer exists.' };
+  const now = new Date();
+  let changes;
+  switch (String(body.change || '')) {
+    case 'allotted': {
+      const shares = positiveNumber_(body.sharesAllotted) || a.lotSize;
+      const price = positiveNumber_(body.allotPrice) || a.bidPrice || a.priceHigh;
+      if (!shares || Math.round(shares) !== shares) return { ok: false, error: 'Enter how many shares were allotted.' };
+      if (!price) return { ok: false, error: 'Enter the allotment price.' };
+      changes = { status: 'ALLOTTED', statusAt: now, sharesAllotted: shares, allotPrice: price, sellPrice: null, pnl: null };
+      break;
     }
-  });
-  if (error) return { ok: false, error: error };
-  return api_listMyIpos_();
+    case 'notAllotted':
+      changes = { status: 'NOT_ALLOTTED', statusAt: now, sharesAllotted: 0, pnl: null };
+      break;
+    case 'withdrawn':
+      changes = { status: 'WITHDRAWN', statusAt: now };
+      break;
+    case 'sold': {
+      if (a.status !== 'ALLOTTED') return { ok: false, error: 'Only allotted shares can be marked as sold.' };
+      const sell = positiveNumber_(body.sellPrice);
+      if (!sell) return { ok: false, error: 'Enter the price you sold at.' };
+      const cost = a.allotPrice || a.bidPrice || a.priceHigh;
+      changes = { status: 'SOLD', statusAt: now, sellPrice: sell, pnl: roundPrice((sell - cost) * (a.sharesAllotted || 0)) };
+      break;
+    }
+    case 'reopen':
+      changes = { status: 'APPLIED', statusAt: now, sharesAllotted: null, allotPrice: null, sellPrice: null, pnl: null };
+      break;
+    case 'edit': {
+      if (a.status !== 'APPLIED') return { ok: false, error: 'Only applications still waiting for allotment can be edited.' };
+      const lots = body.lots == null ? a.lots : positiveNumber_(body.lots);
+      const bid = body.bidPrice == null ? a.bidPrice : positiveNumber_(body.bidPrice);
+      if (!lots || Math.round(lots) !== lots) return { ok: false, error: 'Lots must be a whole number, 1 or more.' };
+      if (!bid) return { ok: false, error: 'Enter the price you bid.' };
+      changes = { lots: lots, bidPrice: bid, amount: roundPrice(bid * (a.lotSize || 0) * lots) };
+      if (body.notes != null) changes.notes = String(body.notes).trim().slice(0, 300);
+      break;
+    }
+    default:
+      return { ok: false, error: 'Unknown IPO action.' };
+  }
+  fsSet_(a.path, changes, { merge: true });
+  return api_listMyIpos_(ctx);
 }
 
-function api_deleteMyIpo_(body) {
-  const sheet = myIposSheet_();
-  let deleted = false;
-  withScriptLock_(function () {
-    const a = readMyIpos_(sheet).filter(function (x) { return x.id === String(body.id || ''); })[0];
-    if (!a) return;
-    sheet.deleteRow(a.row);
-    deleted = true;
-  });
-  if (!deleted) return { ok: false, error: 'That IPO application no longer exists.' };
-  return api_listMyIpos_();
+function api_deleteMyIpo_(ctx, body) {
+  const a = findUserIpo_(ctx.uid, body.id);
+  if (!a) return { ok: false, error: 'That IPO application no longer exists.' };
+  fsDelete_(a.path);
+  return api_listMyIpos_(ctx);
 }
 
 // =====================================================================
@@ -473,8 +499,8 @@ function api_deleteMyIpo_(body) {
 // =====================================================================
 
 /**
- * Sends one phone alert when an allotment result is due ("A") and one on
- * listing day for allotted shares ("L"). Cheap: runs once per day.
+ * Sends each user one phone alert when an allotment result is due ("A") and
+ * one on listing day for allotted shares ("L"). Cheap: runs once per day.
  */
 function checkIpoReminders_() {
   const props = PropertiesService.getScriptProperties();
@@ -482,11 +508,9 @@ function checkIpoReminders_() {
   if (props.getProperty('IPO_REMINDERS_DATE') === today) return { ok: true, skipped: true };
   props.setProperty('IPO_REMINDERS_DATE', today);
 
-  const sheet = ss_().getSheetByName(CONFIG.SHEETS.MY_IPOS);
-  if (!sheet || sheet.getLastRow() < 2) return { ok: true, sent: 0 };
-
   const due = [];
-  readMyIpos_(sheet).forEach(function (a) {
+  fsQueryGroup_('ipos', 'status', 'IN', ['APPLIED', 'ALLOTTED']).map(ipoAppFromDoc_).forEach(function (a) {
+    if (!a.uid) return;
     if (a.status === 'APPLIED' && a.allotmentDate && a.allotmentDate <= today && a.reminded.indexOf('A') === -1) {
       due.push({ app: a, flag: 'A', message: {
         title: '📋 IPO allotment out: ' + (a.company || a.symbol),
@@ -504,16 +528,18 @@ function checkIpoReminders_() {
     }
   });
 
+  const profiles = {};
+  let sent = 0;
   due.forEach(function (d) {
-    const delivery = notifyPhone_(d.message);
+    if (!(d.app.uid in profiles)) profiles[d.app.uid] = loadProfile_(d.app.uid);
+    const delivery = notifyUser_(profiles[d.app.uid], d.message);
     if (delivery.delivered || !delivery.attempted) {
-      withScriptLock_(function () {
-        const fresh = readMyIpos_(sheet).filter(function (x) { return x.id === d.app.id; })[0];
-        if (fresh) sheet.getRange(fresh.row, MI_COL.Reminded).setValue((fresh.reminded + d.flag).slice(0, 10));
-      });
+      fsSet_(d.app.path, { reminded: (d.app.reminded + d.flag).slice(0, 10) }, { merge: true });
+      d.app.reminded += d.flag;
+      if (delivery.delivered) sent++;
     }
   });
-  return { ok: true, sent: due.length };
+  return { ok: true, due: due.length, sent: sent };
 }
 
 // =====================================================================
@@ -537,14 +563,17 @@ function dateText_(value) {
   return isoDateOrBlank_(value);
 }
 
-/** Adds n working days (Mon–Fri). Exchange holidays are not known here, so dates are "expected". */
+/** Adds n exchange working days: weekdays that are not NSE trading holidays (Skills.gs). */
 function addWorkingDays_(isoDate, n) {
+  let hol = null;
+  try { hol = nseHolidays_(); } catch (e) { hol = null; }
   const d = new Date(isoDate + 'T00:00:00Z');
   let added = 0;
   while (added < n) {
     d.setUTCDate(d.getUTCDate() + 1);
     const day = d.getUTCDay();
-    if (day !== 0 && day !== 6) added++;
+    const ymd = d.toISOString().slice(0, 10);
+    if (day !== 0 && day !== 6 && !(hol && nseHolidayName_(ymd, hol))) added++;
   }
   return d.toISOString().slice(0, 10);
 }

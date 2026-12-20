@@ -149,8 +149,13 @@ var CONFIG = {
     EMAIL: ''                 // blank = use the deploying account's email
   },
 
-  // The installable phone app (website/). Used for the one-tap connect link.
-  APP_SITE_URL: 'https://vinay-trade-desk.web.app/',
+  // NexTrade, the installable app (website/), and its Firebase project.
+  APP_NAME: 'NexTrade',
+  APP_SITE_URL: 'https://nextrade-in.web.app/',
+  FIREBASE_PROJECT_ID: 'vinay-trade-desk',
+  // Public Firebase web key (the same one in website/site-config.js). Used to
+  // check users' sign-in tokens with Google; it is not a secret.
+  FIREBASE_WEB_API_KEY: 'AIzaSyDEEdEDvPyIJIsbSvT7ZbU-Ay0yAcLyONY',
 
   // NSE IPO data, copied every 15 min (weekdays) by the GitHub Actions job
   // .github/workflows/ipo-data.yml, because NSE blocks Google's servers.

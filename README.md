@@ -1,14 +1,15 @@
-# Trading Assistant — NSE intraday scanner, signal engine & paper-trading dashboard
+# NexTrade — NSE scanner, trade alerts and IPOs for everyone
 
 A Google Sheets + Apps Script web app that scans NSE stocks, scores each one
 0–100 on seven technical dimensions, and produces an entry range, target,
 stop loss, position size, and a **data-derived entry and exit time window** —
 then lets you backtest and paper-trade the whole thing before risking money.
 
-On top of the scanner there is an installable phone app (**Vinay Trade
-Desk**, https://vinay-trade-desk.web.app) where you manage the stock list,
-mark the trades you actually took, and get a phone notification when a trade
-reaches its target or stop loss.
+On top of the scanner there is an installable phone app, **NexTrade**
+(https://nextrade-in.web.app, *Navigate Markets. Discover Opportunities.*).
+Anyone can sign in with Google or with an email and password and gets their
+own stock list, trades, IPO applications and alerts. Nobody else's data, and
+not the owner's Google Sheet, is visible to them.
 
 This repository contains everything: the data layer, the indicator library,
 the scoring engine, the risk engine, the timing model, the backtester, the
@@ -21,7 +22,7 @@ paper-trading book, the alerts, the Apps Script dashboard and the phone app.
 [Deploying changes](#deploying-changes) ·
 [Secrets and IDs](#secrets-and-ids) ·
 [Setup from scratch](#setup--about-10-minutes) ·
-[Phone app](#phone-app-manage-stocks-mark-trades-get-target-alerts) ·
+[Phone app](#phone-app-accounts-stocks-trades-and-target-alerts) ·
 [IPOs](#ipos-open-issues-odds-and-your-applications) ·
 [Settings reference](#settings-reference) ·
 [Troubleshooting](#troubleshooting)
@@ -33,40 +34,58 @@ paper-trading book, the alerts, the Apps Script dashboard and the phone app.
 ```mermaid
 flowchart LR
   subgraph phone["Phone / browser"]
-    APP["Trade Desk app (PWA)<br/>website/ on Firebase Hosting"]
+    APP["NexTrade app (PWA)<br/>website/ on Firebase Hosting<br/>nextrade-in.web.app"]
   end
+  AUTH["Firebase Authentication<br/>Google · email + password"]
   subgraph gas["Google Apps Script — apps-script/"]
-    GET["doGet ?page=api<br/>public scanner feed (WebApp.gs)"]
-    POST["doPost — AppApi.gs<br/>stocks · trades · alert setup<br/>needs APP_ACCESS_KEY"]
-    TRIG["Time triggers (Setup.gs)<br/>scan 15 min · paper 5 min · my trades 1 min"]
+    POST["doPost — AppApi.gs<br/>checks the ID token, then:<br/>dashboard · stocks · trades · IPOs · alerts"]
+    TRIG["Time triggers (Setup.gs)<br/>scan 15 min · trades + IPO reminders 1 min"]
   end
-  SHEET[("Google Sheet<br/>Stocks · MyTrades · Signals<br/>PaperTrades · Settings · Log")]
-  DATA["Market data<br/>NSE public · Yahoo · Upstox / Dhan / Kite"]
+  FS[("Cloud Firestore<br/>users/{uid}/stocks · trades · ipos · devices")]
+  SHEET[("Owner's Google Sheet<br/>Settings · Signals · Log<br/>owner's own tools only")]
+  DATA["Market data<br/>free: NSE public + Yahoo<br/>owner only: Upstox / Dhan / Kite"]
   FCM["Firebase Cloud Messaging"]
-  OTHER["Telegram · Email"]
-  APP -- "read signals" --> GET
-  APP -- "change stocks / trades" --> POST
-  GET --> SHEET
-  POST --> SHEET
-  TRIG --> SHEET
-  GET --> DATA
+  OTHER["Email (verified) · Telegram (owner)"]
+  APP -- "sign in" --> AUTH
+  APP -- "request + ID token" --> POST
+  POST -- "verify token" --> AUTH
+  POST --> FS
+  TRIG --> FS
+  POST --> DATA
   TRIG --> DATA
+  POST -. "settings" .-> SHEET
   TRIG -- "target / stop hit" --> FCM
   FCM -- "phone notification" --> APP
   TRIG -. "same alert" .-> OTHER
 ```
 
-- **The Google Sheet is the database.** The Stocks, MyTrades, Settings and
-  other tabs hold all data. You can always read or fix data there by hand.
+- **Every user has an account.** The app signs people in with Firebase
+  Authentication (Continue with Google, or email + password with email
+  verification and password reset). Each request to Apps Script carries the
+  user's Firebase ID token; Apps Script verifies it with Google and only then
+  touches that user's data.
+- **Cloud Firestore is the database.** Each account's stock list, trades, IPO
+  applications and phone devices live under `users/{uid}`. Only Apps Script
+  can read or write it (through the service account); `firestore.rules`
+  denies every browser.
+- **The Google Sheet is no longer used by the app.** It still holds the
+  scanner settings (Settings tab), the owner's scanner dashboard, the paper
+  trading book and the logs. Its Stocks, MyTrades and MyIPOs tabs were copied
+  into the owner's NexTrade account on the owner's first sign-in.
+- **The owner is the admin.** Whoever signs in with the same Google account
+  that owns the Apps Script project is the admin (no email is written in the
+  code). The admin's scans use the paid broker feed configured in the sheet
+  (e.g. Upstox), can change the scan limit for everyone and can get Telegram
+  alerts. Everyone else uses the free NSE + Yahoo feed (about 15 minutes
+  delayed) because a personal broker licence must not be shared.
 - **Apps Script is the backend.** All trading logic runs there: scanning,
-  scoring, levels, alerts. It is published as one web app (`/exec` URL) with
-  a public read-only feed (`doGet`) and a private API (`doPost`) that needs
-  the app access key.
-- **The website is only a screen.** It holds no trading logic and no secrets;
-  it calls the web app. It is hosted on Firebase Hosting and can be
-  installed on a phone like an app.
+  scoring, levels, alerts. Scans of a stock are cached and shared between
+  users (2.5 minutes while the market is open), so many users with the same
+  stocks do not use up Google's daily fetch quota.
+- **The website is only a screen.** It holds no trading logic and no secrets.
 - **Alerts** are sent by Apps Script triggers through Firebase Cloud
-  Messaging (phone notifications), Telegram and/or email.
+  Messaging (phone notifications), email (only to verified addresses) and,
+  for the admin, Telegram.
 
 ## Repository layout
 
@@ -81,25 +100,33 @@ apps-script/            Backend: Google Apps Script code (uploaded with clasp)
   Backtest.gs             Backtester
   PaperTrade.gs           Paper-trading book
   Alerts.gs               Email for strong scanner signals
-  WebApp.gs               doGet / doPost entry points, dashboard JSON
-  AppApi.gs               Private API for the app: stocks, trades, access key
-  MyTrades.gs             Your real trades + target / stop-loss monitor
-  Notify.gs               Alert delivery: Firebase push, Telegram, email
+  WebApp.gs               doGet / doPost entry points, owner's scanner dashboard
+  AppApi.gs               The app's API: sign-in check, per-user stocks, action list
+  Users.gs                Accounts: ID-token check, profiles, admin, sheet migration
+  UserDashboard.gs        Per-user dashboard with the shared per-stock scan cache
+  Firestore.gs            Small Firestore REST client (get, set, query, batch)
+  MyTrades.gs             Trades per user + target / stop-loss monitor for everyone
+  Notify.gs               Alert delivery per user: Firebase push, email, Telegram
   Ipo.gs                  IPO board, allotment / listing odds, your applications, reminders
   IpoModel.gs             GENERATED listing-gain history (tools/build-ipo-model.js)
+  Skills.gs               india-trading-skills ports: NSE calendar, NIFTY regime, plan, trailing stops
   Setup.gs                Sheet setup, default settings + stocks, menu, triggers
   Kite.gs                 Kite Connect login helpers
-  Index.html              The older dashboard served by Apps Script itself
+  Index.html              The owner's scanner dashboard served by Apps Script (admin link)
   appsscript.json         Manifest: timezone, web-app access, OAuth scopes
 website/                Frontend: the installable phone app (static files)
   index.html, styles.css  Layout, dialogs, look
   app.js                  All behaviour (see "Where to change the logic")
-  site-config.js          Apps Script URL + public Firebase web config
+  trade-check.js          Trade check maths: charges, sizing, net R:R, gate, loss limits, trail
+  site-config.js          Name, Apps Script URL, public Firebase web config
   sw.js                   Service worker: offline cache + background push
   manifest.webmanifest    Installed-app name, icon, colours
-  icons/                  App icons
+  icons/                  App icons, logo, sign-in picture
 tests/
   apps-script.test.js     Backend tests (run with Node, no install needed)
+  trade-check.test.js     trade-check.js against the skills' own Python results
+  make-skills-golden.py   Regenerates fixtures/skills-golden.json from the skill scripts
+  fixtures/               skills-golden.json (expected charges, sizes, regimes, trails)
 tools/
   fetch-ipo-board.js      IPO data relay: copies NSE's IPO data to one JSON file
   build-ipo-model.js      Rebuilds IpoModel.gs from past IPOs (NSE + Yahoo)
@@ -107,8 +134,10 @@ tools/
 .github/workflows/
   ipo-data.yml            Runs the IPO relay every 15 min on weekdays (GitHub Actions)
 functions/              Optional Cloudflare Pages bridge (not used on Firebase)
-firebase.json           Firebase Hosting config (publishes website/)
-.firebaserc             Firebase project: vinay-trade-desk
+firebase.json           Firebase Hosting (two sites) + Firestore rules/indexes
+.firebaserc             Firebase project vinay-trade-desk; hosting targets app, legacy
+firestore.rules         Denies all browser access (only Apps Script uses Firestore)
+firestore.indexes.json  Indexes for the trade / IPO monitors (collection-group queries)
 .claspignore            Files clasp must never upload
 Trading.md              Change history
 ```
@@ -155,6 +184,7 @@ else runs through `npx`, so nothing has to be installed globally.
 
    ```text
    node tests/apps-script.test.js           ends with: ALL BACKEND CHECKS PASSED
+   node tests/trade-check.test.js           ends with: ALL TRADE CHECK TESTS PASSED
    npx @google/clasp@2.4.2 status           lists the files that would be uploaded
    ```
 
@@ -168,8 +198,14 @@ own edits.
 
 | To change… | File | Look for |
 |---|---|---|
-| Which stocks are scanned | the app's **Stocks** tab, or the Stocks sheet | — |
-| Stocks seeded into a brand-new sheet | `apps-script/Setup.gs` | `DEFAULT_UNIVERSE_` |
+| Which stocks are scanned | each user's **Stocks** tab in the app | — |
+| Stocks a new account starts with | `apps-script/Users.gs` + `Setup.gs` | `seedDefaultStocks_`, `DEFAULT_ENABLED_STOCKS_`, `DEFAULT_UNIVERSE_` |
+| Most stocks one account may keep | `apps-script/Users.gs` | `MAX_STOCKS_PER_USER_` |
+| Sign-in check, who is admin, new-account setup | `apps-script/Users.gs` | `userFromIdToken_`, `isOwnerEmail_`, `ensureUser_` |
+| Copying the old sheet into the owner's account | `apps-script/Users.gs` | `migrateSheetToAccount_` |
+| Free feed for users, broker feed for the admin | `apps-script/DataProvider.gs` | `withFeed_`, `FEED_OVERRIDE_` |
+| Per-user dashboard and shared scan cache | `apps-script/UserDashboard.gs` | `buildUserDashboard_`, `scanSymbolsCached_` |
+| Where user data is stored | `apps-script/Firestore.gs` + `firestore.rules` | `fsGet_`, `fsSet_`, `fsQueryGroup_` |
 | Indicator maths (EMA, RSI, MACD, ATR, VWAP…) | `apps-script/Indicators.gs` | one function per indicator |
 | Intraday score (the seven components) | `apps-script/Scanner.gs` | `scoreDirection`, `scoreRiskReward` |
 | BUY / SELL / WAIT / AVOID decision | `Scanner.gs` + `Config.gs` | `decideSignal`, `CONFIG.THRESHOLDS` |
@@ -181,10 +217,10 @@ own edits.
 | Results, news, sentiment | `apps-script/Intelligence.gs` | `buildDashboardIntelligence_` |
 | What the dashboard JSON contains | `apps-script/WebApp.gs` | `buildDashboardPayload_` |
 | Email for strong scanner signals | `apps-script/Alerts.gs` | `sendAlerts` |
-| **When a trade alert fires** | `apps-script/MyTrades.gs` | `checkMyTrades_`, `priceRangeSince_` |
+| **When a trade alert fires** | `apps-script/MyTrades.gs` | `checkAllTrades_`, `checkTrades_`, `priceRangeSince_` |
 | Trade alert wording | `apps-script/MyTrades.gs` | `tradeAlertMessage_` |
 | Trade validation (target above entry, …) | `MyTrades.gs` + `website/app.js` | `validateTradeFields_` / `tradeProblem` |
-| Alert channels (push, Telegram, email) | `apps-script/Notify.gs` | `notifyPhone_`, `fcmMessage_` |
+| Alert channels (push, email, Telegram) | `apps-script/Notify.gs` | `notifyUser_`, `fcmMessage_` |
 | Actions the app may call | `apps-script/AppApi.gs` | `runAppAction_` |
 | IPO allotment / listing-profit odds | `apps-script/Ipo.gs` | `allotmentOdds_`, `listingOdds_` |
 | IPO history behind the profit odds | `tools/build-ipo-model.js` (then upload) | `BANDS`, `SINCE` |
@@ -193,15 +229,26 @@ own edits.
 | Where IPO data comes from | `tools/fetch-ipo-board.js`, `.github/workflows/ipo-data.yml`, `CONFIG.IPO_DATA_URL` | — |
 | IPO screens | `website/app.js` | `renderIpoCard`, `renderMyIpoCard`, `handleIpoAction` |
 | IPO "Apply" button target | `website/site-config.js` | `ipoApplyUrl`, `ipoBrokerName` |
+| Trading charges (STT, stamp, GST, brokerage per broker) | `website/trade-check.js` | `RATES_AS_OF`, `BROKERS`, `charges` |
+| Trade size from a user's plan | `website/trade-check.js` | `sizePosition`, `DEFAULT_PLAN` |
+| Trade check verdict (PASS / warnings / BLOCK) | `website/trade-check.js` | `gate`, `rrFilter` |
+| Loss limits and losing-streak pauses | `website/trade-check.js` | `breaker` |
+| Plan limits a user may save | `apps-script/Skills.gs` | `PLAN_DEFAULTS_`, `PLAN_LIMITS_`, `cleanTradePlan_` |
+| NIFTY market regime | `apps-script/Skills.gs` | `computeMarketRegime_`, `analyseRegime_`, `regimeLabel_` |
+| NSE holidays, expiry, results season | `apps-script/Skills.gs` | `NSE_HOLIDAYS_BUILT_IN_`, `marketCalendar_`, `niftyExpiry_` |
+| Trailing-stop ladder and its alert | `Skills.gs` + `MyTrades.gs` | `trailStop_`, `checkTrades_` (TRAIL) |
+| Check-trade dialog, plan form, market chips | `website/app.js` | `openCheckDialog`, `renderCheck`, `savePlan`, `renderMarketSkills` |
 | How often things run | `apps-script/Setup.gs` | `installTriggers` (+ `TRADE_CHECK_MINUTES`) |
 | Settings rows and their defaults | `apps-script/Setup.gs` | `DEFAULT_SETTINGS_` |
 | Sheet menu | `apps-script/Setup.gs` | `onOpen` |
+| Sign-in screen, account menu | `website/index.html`, `website/app.js` | `initAuth`, `setAuthMode`, `openAccountDialog` |
 | App screens: signal cards | `website/app.js` | `renderSignalCard`, `renderSwingCard` |
 | App screens: My trades | `website/app.js` | `renderTrades`, `renderTradeCard`, `openTradeDialog` |
 | App screens: Stocks | `website/app.js` | `renderStocks`, `parseStockList`, `addStocks` |
 | Install button, offline, push sign-up | `website/app.js`, `website/sw.js` | `registerServiceWorker`, `enablePush` |
 | Look and colours | `website/styles.css` | CSS variables at the top |
-| Installed app name / icon | `website/manifest.webmanifest`, `website/icons/` | — |
+| App name, tagline | `website/site-config.js`, `website/index.html`, `website/manifest.webmanifest` | `brandName`, `tagline` |
+| Installed app icon | `website/icons/` | — |
 | Which Apps Script / Firebase project the app uses | `website/site-config.js` | `appUrl`, `firebase` |
 
 Tips:
@@ -221,15 +268,23 @@ Run from the repository root.
 | What changed | Command | Result |
 |---|---|---|
 | `apps-script/` | `npx @google/clasp@2.4.2 push --force` | Uploads code to the Apps Script editor (menu functions and triggers use it right away) |
-| | `npx @google/clasp@2.4.2 deploy --deploymentId AKfycbwG9TAEJQylzyJY6Osw_lUBWrkXX053zWoQF4CelS3OMfr9V3jCF4VRji8POxkl37TB --description "what changed"` | Publishes a new version on the **same** web-app link; the app and website use it |
-| `website/` | `npx firebase-tools@13 deploy --only hosting` | Publishes https://vinay-trade-desk.web.app |
+| | `npx @google/clasp@2.4.2 deploy --deploymentId AKfycbxHsBE95AkpQ82YbYW2eaPppZMmKiLAl7P2mgMUs0chfiO6_tTk6XtSubMtE0xUNXrJ --description "what changed"` | Publishes a new version on the NexTrade web-app link (the `appUrl` in `website/site-config.js`) |
+| `website/` | `npx firebase-tools@13 deploy --only hosting:app` | Publishes https://nextrade-in.web.app |
+| Old address redirect | `npx firebase-tools@13 deploy --only hosting:legacy` | Makes https://vinay-trade-desk.web.app forward to the NexTrade address |
+| `firestore.rules`, `firestore.indexes.json` | `npx firebase-tools@13 deploy --only firestore` | Publishes the database rules and indexes |
 | IPO history (every few months) | `node tools/build-ipo-model.js`, then the two clasp commands | Refreshes the listing-profit odds |
 | Anything | `git add -A`, `git commit -m "…"`, `git push` | Saves it to GitHub (and updates the IPO relay if its files changed) |
 
 The `/exec` link keeps serving the previous version until the `deploy`
 command runs, so always run both clasp commands. To preview the website
-locally first: `npx firebase-tools@13 serve --only hosting`, then open
-http://localhost:5000 (it uses the live Apps Script).
+locally first: `npx firebase-tools@13 serve --only hosting:app`, then open
+http://localhost:5000 (it uses the live Apps Script; add `localhost` to
+Firebase **Authentication → Settings → Authorized domains** if sign-in
+complains).
+
+The older deployment `AKfycbwG9TAE…` (version 37, access-key app) is kept
+only so the old address works until NexTrade is switched on. Once everyone
+uses NexTrade it can be archived in **Deploy → Manage deployments**.
 
 Use `npx @google/clasp@2.4.2 deployments` to list versions. To roll back,
 deploy an older version: open Apps Script → **Deploy → Manage deployments →
@@ -239,23 +294,27 @@ deploy an older version: open Apps Script → **Deploy → Manage deployments �
 
 | Item | Where it lives | How to view or change |
 |---|---|---|
-| `APP_ACCESS_KEY` (connects phones) | Script Properties | Sheet menu **📱 Phone app & alerts → Show / Reset app access key** |
-| `FCM_SERVICE_ACCOUNT` (sends phone notifications) | Script Properties | Sheet menu **Connect Firebase push** (paste a key JSON) |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Script Properties | Sheet menu **Connect Telegram alerts** |
+| `APP_ACCESS_KEY` (opens the owner's Apps Script dashboard) | Script Properties | Sheet menu **📱 NexTrade app & alerts → Admin dashboard link / Reset admin link** |
+| `FCM_SERVICE_ACCOUNT` (phone notifications **and** Firestore access) | Script Properties | Sheet menu **Connect Firebase push** (paste a key JSON) |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (admin only) | Script Properties | Sheet menu **Connect Telegram alerts (you only)** |
+| Firebase web API key (checks sign-ins) | `apps-script/Config.gs` `FIREBASE_WEB_API_KEY`, `website/site-config.js` | Public by design |
 | `UPSTOX_ACCESS_TOKEN`, `DHAN_*`, Kite keys, `GEMINI_API_KEY` | Script Properties | Apps Script → ⚙ Project Settings → Script Properties |
 | Apps Script Script ID | `.clasp.json` (git-ignored) | Apps Script → ⚙ Project Settings |
-| Web-app link (`/exec`) | `website/site-config.js`, `functions/api/dashboard.js` | Public by design |
+| Web-app link (`/exec`) | `website/site-config.js` | Public by design; useless without a valid sign-in |
 | Firebase web config | `website/site-config.js` | Public by design; Firebase console → Project settings → Your apps |
 
 Never commit Script Property values, service-account key files, or
 `.clasp.json`. The `.gitignore` already blocks `Secrets.gs`, `.clasp.json`,
 `*.pem`, `*.key` and `.env*`.
 
-**Firebase project:** `vinay-trade-desk` (free Spark plan), web app
-"Trade Desk", hosting at https://vinay-trade-desk.web.app. Phone
-notifications are sent by the service account
-`trade-desk-push@vinay-trade-desk.iam.gserviceaccount.com`, which can only
-send Cloud Messaging notifications. To replace its key: Google Cloud console
+**Firebase project:** `vinay-trade-desk` (free Spark plan). Hosting sites:
+`nextrade-in` (the app, https://nextrade-in.web.app) and `vinay-trade-desk`
+(old address, forwards to the app). Authentication: Google and
+Email/Password providers. Firestore: `(default)` database in asia-south1.
+The backend uses the service account
+`trade-desk-push@vinay-trade-desk.iam.gserviceaccount.com` with two roles
+only: *Firebase Cloud Messaging Admin* (send notifications) and *Cloud
+Datastore User* (read/write Firestore). To replace its key: Google Cloud console
 → project vinay-trade-desk → **IAM & Admin → Service accounts →
 trade-desk-push → Keys → Add key → JSON**, then paste the file's contents into
 the sheet menu **Connect Firebase push**, and delete the old key there.
@@ -369,10 +428,10 @@ Wait a few minutes and retry.
 
 **Deploy → New deployment → Web app**
 - Execute as: **Me**
-- Who has access: **Anyone** (the website and phone app call this URL
-  without a Google sign-in; this is also what `appsscript.json` sets). The
-  scanner signals become readable by anyone who has the link. Stocks, trades
-  and alert settings stay private behind the app access key.
+- Who has access: **Anyone** (the app calls this URL directly; this is also
+  what `appsscript.json` sets). Every app request must carry a valid
+  NexTrade sign-in, so the link alone shows nothing private. Without one it
+  only serves the public IPO board and a short landing page.
 
 Click **Deploy** and open the URL. Put the URL in `website/site-config.js`
 (`appUrl`) and note the deployment ID (the part after `/macros/s/`) for the
@@ -393,54 +452,62 @@ hours, marks open paper trades to market every 5 minutes, and checks your
 
 ---
 
-## Phone app: manage stocks, mark trades, get target alerts
+## Phone app: accounts, stocks, trades and target alerts
 
 The website (see [website/README.md](website/README.md)) is an installable
-app (PWA) with two private tabs on top of the scanner:
+app (PWA). It opens on a sign-in screen:
 
-- **Stocks** — add a stock by NSE symbol (its name is filled in
-  automatically), paste a whole list copied from Excel, switch stocks on/off,
-  move one to the top, remove one, and set how many stocks the live
-  dashboard scans. Changes are written straight to the **Stocks** sheet.
-- **My trades** — tap **I bought this** on any intraday or swing signal (or
-  **Add trade**) to record your real position: intraday or swing, bought or
-  short sold, entry price, quantity, target and stop loss. The card shows
-  live P&L and how far the price is between your stop and your target.
-  Trades are stored in the **MyTrades** sheet; close a trade with your
-  actual exit price.
+- **Continue with Google**, or
+- **email and password**: *Create an account* sends a verification email;
+  *Forgot password?* sends a reset link.
 
-**Alerts.** Every minute in market hours, `myTradesScheduled` checks each
-open trade. The first time the price reaches the target (or stop loss) it
-sends one alert to every channel that is on. It uses candle highs/lows, so a
-target touched between two checks still counts. Editing a target or stop
-re-arms its alert. With the default NSE_PUBLIC/Yahoo feed, prices can lag by
-up to ~15 minutes; with an Upstox/Dhan/Kite token they are real time.
+Signed-in users get these private tabs on top of the scanner:
 
-| Channel | Set up | Notes |
+- **Stocks** — the user's own watchlist. A new account starts with the
+  default NSE list (the first 20 switched on). Add a stock by
+  NSE symbol (its name is filled in automatically), paste a whole list copied
+  from Excel, switch stocks on/off, move one to the top, remove one. The
+  dashboard scans the first enabled stocks up to the scan limit (the admin
+  sets the limit for everyone).
+- **My trades** — tap **I bought this** on any signal (or **Add trade**) to
+  record a real position: intraday or swing, bought or short sold, entry,
+  quantity, target and stop loss. Cards show live P&L and how far the price is
+  between stop and target. Close a trade with the actual exit price.
+- **Account** (the round initial at the top right) — shows the email and
+  whether it is verified, which **market data** the account uses (Upstox live
+  or NSE + Yahoo delayed; also the green / amber badge at the top right of the
+  scanner), switches email alerts on/off, signs out, or deletes
+  the account and all its data. Signing out also turns off phone alerts on
+  that device, so a shared phone never shows the previous user's alerts.
+
+**Alerts.** Every minute in market hours, `myTradesScheduled` checks every
+user's open trades (one shared price lookup per symbol). The first time the
+price reaches the target (or stop loss) it sends one alert to each channel the
+owner of the trade has on. It uses candle highs/lows, so a target touched
+between two checks still counts. Editing a target or stop re-arms its alert.
+On the free feed prices can lag by about 15 minutes; the admin's trades use
+the broker feed.
+
+| Channel | Who | Set up |
 |---|---|---|
-| Push to the app (phone notification) | Already connected to Firebase project `vinay-trade-desk`. On each phone: My trades → **Turn on notifications** | Shows like any installed app's notification, even when the app is closed. On iPhone, add the app to the Home Screen first (iOS 16.4+). |
-| Telegram | Menu → **📱 Phone app & alerts → Connect Telegram alerts** | Create a bot with @BotFather; the menu walks you through it. Most reliable on any phone. |
-| Email | On by default (`TRADE_ALERT_EMAIL`) | Goes to `ALERT_EMAIL`, or your Google account. |
+| Push (phone notification) | Everyone | In the app: My trades → **Turn on notifications** → Allow. On iPhone, add the app to the Home Screen first (iOS 16.4+). |
+| Email | Everyone with a verified email | On by default; switch off in Account. Google sign-ins are already verified. |
+| Telegram | Admin only | Sheet menu **📱 NexTrade app & alerts → Connect Telegram alerts (you only)** |
 
-Use **Send test alert** (in the app) or **Send test phone alert** (menu) to
-check delivery.
+Use **Send test alert** in the app to check delivery.
 
-**Access key.** These tabs change your sheet, so each phone or browser must
-be connected once: menu → **📱 Phone app & alerts → 🔑 Show app access key**.
-The box shows the key and a link
-(`https://vinay-trade-desk.web.app/#connect=…`); open that link on the phone
-and it connects itself, or paste the key in the app. The key lives only in
-Script Properties (`APP_ACCESS_KEY`). If it leaks, use **Reset app access
-key**; every device must then reconnect.
+**Admin.** The owner signs in to NexTrade with the Google account that owns
+the Apps Script project. On that first sign-in the Stocks, MyTrades and
+MyIPOs sheets and the registered push devices are copied into the owner's
+account (once; the sheets are left untouched as a backup). The owner's
+Apps Script dashboard (paper trading, backtest) is still available from the
+sheet menu **📱 NexTrade app & alerts → Admin dashboard link**.
 
-No such menu? The sheet runs the code stored in Apps Script, not the files in
-this folder: upload it ([Deploying changes](#deploying-changes)) and reload
-the sheet. You can also run `showAppAccessKey` from the Apps Script editor
-and read the key and link in the Execution log.
-
-**Phone notifications** need nothing more on the server: Firebase push is
-already connected. On each phone: open the app → **My trades → Turn on
-notifications → Allow → Send test alert**.
+**Switching sign-in on (one time, Firebase console).** Firebase console →
+project vinay-trade-desk → **Authentication → Get started**, then on the
+**Sign-in method** tab enable **Email/Password** and **Google** (pick the
+support email). Under **Settings → Authorized domains** add
+`nextrade-in.web.app`.
 
 ---
 
@@ -455,8 +522,7 @@ The app's **IPOs** tab has three views:
   you to record the application; **I applied** records one you placed
   elsewhere.
 - **Upcoming** – IPOs announced for the coming days.
-- **My applications** – everything you applied for, stored in the **MyIPOs**
-  sheet: **Got shares** (allotted), **Not allotted**, **Withdrawn**, **Sold**
+- **My applications** – everything you applied for, stored in your account: **Got shares** (allotted), **Not allotted**, **Withdrawn**, **Sold**
   (with your sell price, for the listing P&L), **Undo** for a wrong mark, and
   **Track with alerts** to move allotted shares into My trades with a target.
   The summary shows your own allotment rate and listing profit.
@@ -510,6 +576,54 @@ and publish (see [Deploying changes](#deploying-changes)).
 
 ---
 
+## Trade checks: costs, size, discipline, regime, calendar
+
+The rules of the **india-trading-skills** pack (v1.3.0, MIT licence,
+© 2026 Shubham Kumar) are built into the app as plain code. No AI calls, no
+per-use cost, and the numbers match the skills' own Python scripts exactly
+(`tests/trade-check.test.js` replays their results).
+
+| Skill | In NexTrade |
+|---|---|
+| trading-costs | Exact charges for NSE cash equity (delivery and intraday): brokerage for Upstox, Zerodha, Groww, Angel One or Dhan, STT, exchange fee, SEBI fee, IPFT, stamp duty, GST, DP charge. Rates as of `RATES_AS_OF` in `trade-check.js`. |
+| position-sizing | **Qty** on every signal card comes from *your* plan: the largest quantity whose loss at the stop, charges included, stays within your risk per trade and your per-stock cap. |
+| risk-reward-ratio | "After costs 1:x" on cards; the check blocks a trade under 1:1 after charges and warns under 1:1.5. |
+| trading-discipline | **Check trade** gives PASS / PASS-WITH-WARNINGS / BLOCK with reasons. Loss limits (daily 2 %, weekly 5 %, monthly 10 % by default), a pause after 3 losses in a day, half size after 5 losses in a row and a 30-minute cool-off after a loss, read from your closed trades. My trades shows "Next trade risk". |
+| market-regime | NIFTY's regime (Correction, Rally attempt, Confirmed uptrend, Uptrend under pressure), distribution days, the most to invest; shown above the tabs and used by the check. |
+| event-calendar | NSE holidays, the next NIFTY expiry (Tuesday, moved earlier for holidays), long-weekend gap risk and results season. The market status says "Market holiday" on NSE holidays; IPO dates skip them. |
+| trailing-stops | Open trades show "Trail the stop" at 1R (to breakeven) and 2R (1.5 × ATR under the best price); a push alert says when. The stop only ever tightens. |
+
+**Your plan:** Account → **Trading plan** (capital, risk per trade, most in
+one stock, broker, intraday leverage, loss limits). Each account has its
+own; the defaults are ₹1,00,000 and 1 % risk.
+
+**Check trade** (on every signal card): the verdict, the reason for each
+check, charges, breakeven exit, and an order ticket to copy into your
+broker. **NexTrade never places orders.** "I placed it" adds the trade to
+My trades so alerts follow it.
+
+**Holidays:** a built-in 2026 list plus fixed dates (26 Jan, 1 May, 15 Aug,
+2 Oct, 25 Dec) for later years. NSE's full list arrives through the IPO
+relay (`holidays` in the relay file, read every 12 hours), because NSE
+stalls requests made from Google's servers. Update `NSE_HOLIDAYS_BUILT_IN_`
+in `Skills.gs` each year anyway as a fallback.
+
+**These checks control risk and costs; they do not make signals more
+accurate.** To measure whether a signal has an edge, backtest it (the
+pack's backtest-lab skill).
+
+**After a budget or broker price change:** update `BROKERS` and the rates in
+`website/trade-check.js`, then regenerate the expected results from the
+skill scripts and re-run the tests:
+
+```text
+python -I tests/make-skills-golden.py <path-to>/india-trading-skills/1.3.0/skills
+node tests/trade-check.test.js
+node tests/apps-script.test.js
+```
+
+---
+
 ## What the dashboard gives you
 
 The branded website / phone app has six tabs:
@@ -521,7 +635,7 @@ The branded website / phone app has six tabs:
   with Moneycontrol/ET context, Gemini sentiment when configured, and NSE
   public corporate-announcement checks.
 - **IPOs** - see [IPOs](#ipos-open-issues-odds-and-your-applications).
-- **My trades** and **Stocks** - see [Phone app](#phone-app-manage-stocks-mark-trades-get-target-alerts).
+- **My trades** and **Stocks** - see [Phone app](#phone-app-accounts-stocks-trades-and-target-alerts).
 
 For each stock:
 
@@ -741,6 +855,32 @@ is missing, so a expired token degrades the app rather than breaking it.
 ---
 
 ## Troubleshooting
+
+**Sign-in says "not switched on yet" or "not allowed from this web
+address".** Do the one-time Firebase console steps in
+[Phone app](#phone-app-accounts-stocks-trades-and-target-alerts): start
+Authentication, enable Email/Password and Google, and add
+`nextrade-in.web.app` to the authorized domains.
+
+**The owner's account shows "NSE + Yahoo" instead of Upstox.** Open
+Account (top right). If the *Market data* box says Upstox rejected the token,
+Upstox tokens expire every day: save a fresh one in Apps Script → Project
+Settings → Script Properties → `UPSTOX_ACCESS_TOKEN`; the next scan uses
+Upstox again. A saved token is used even when the Settings sheet says
+`PROVIDER = NSE_PUBLIC` (the default) or `YAHOO`; set `OFFICIAL` to stay on
+the free feed on purpose. Use Upstox's **Analytics Token** (Upstox → Apps →
+My Apps → Analytics; valid one year, read-only) instead of the daily access
+token. If there is no **Admin** tag, the account was not recognised as
+the owner's: the backend compares the sign-in email with the script owner
+(`Session.getEffectiveUser()`, blank in some web-app requests), then the
+Google Sheet's owner, then the `OWNER_EMAIL` Script Property that the
+1-minute trigger records (`ownerEmail_` in `Users.gs`). An account that
+becomes the admin later is upgraded on its next request and gets the sheet
+data copied in.
+
+**A user says their verification email never came.** Account → **Send
+verification link**, and check the spam folder. Firebase sends it from
+`noreply@vinay-trade-desk.firebaseapp.com`.
 
 If the dashboard says no stocks could be analysed, run
 **Trading Assistant > Setup / repair sheets** once, then run

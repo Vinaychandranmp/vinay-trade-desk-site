@@ -3,24 +3,65 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A private intraday and swing trading signal workspace.">
-  <meta name="theme-color" content="#0d4145">
-  <title>Vinay Trade Desk</title>
+  <meta name="description" content="NexTrade: intraday and swing signals, your own watchlist, trade alerts and IPOs.">
+  <meta name="theme-color" content="#060b18">
+  <title>NexTrade</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Trade Desk">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="NexTrade">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="preconnect" href="https://unpkg.com">
+  <link rel="preconnect" href="https://www.gstatic.com">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body class="auth-pending">
+  <div class="boot-screen" aria-hidden="true">
+    <img src="icons/logo-mark.png" alt="" width="72" height="72">
+  </div>
+
+  <section class="auth-screen" id="authScreen" aria-labelledby="authTitle">
+    <div class="auth-hero" aria-hidden="true">
+      <img src="icons/signin-hero.jpg" alt="">
+    </div>
+    <div class="auth-panel">
+      <div class="auth-brand">
+        <img src="icons/logo-mark.png" alt="" width="56" height="56">
+        <div><strong class="wordmark"><span>Nex</span>Trade</strong><small>Navigate Markets. Discover Opportunities.</small></div>
+      </div>
+      <h1 id="authTitle">Sign in to NexTrade</h1>
+      <p class="auth-lede">Your own watchlist, buy and sell setups, trade alerts and IPOs, on any device.</p>
+
+      <button class="google-button" id="googleSignIn" type="button">
+        <svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
+        Continue with Google
+      </button>
+
+      <div class="auth-divider"><span>or use your email</span></div>
+
+      <form class="auth-form" id="authForm" novalidate>
+        <label class="field">Email
+          <input name="email" type="email" autocomplete="email" inputmode="email" spellcheck="false" required>
+        </label>
+        <label class="field" id="authPasswordField">Password
+          <input name="password" type="password" autocomplete="current-password" minlength="6" required>
+        </label>
+        <p class="auth-error" id="authError" role="alert" hidden></p>
+        <p class="auth-info" id="authInfo" role="status" hidden></p>
+        <button class="button-primary auth-submit" id="authSubmit" type="submit">Sign in</button>
+        <button class="link-button auth-forgot" id="authForgot" type="button">Forgot password?</button>
+      </form>
+      <p class="auth-switch" id="authSwitch"></p>
+      <p class="auth-disclaimer">Signals are research prompts, not trading advice. Each account sees only its own stocks, trades and IPO applications.</p>
+    </div>
+  </section>
+
   <header class="site-header">
-    <a class="brand" href="./" aria-label="Vinay Trade Desk home">
-      <span class="brand-mark" aria-hidden="true">VT</span>
-      <span class="brand-copy"><strong data-brand-name>Vinay Trade Desk</strong><small>Trading workspace</small></span>
+    <a class="brand" href="./" aria-label="NexTrade home">
+      <img class="brand-logo" src="icons/logo-mark.png" alt="" width="40" height="40">
+      <span class="brand-copy"><strong class="wordmark"><span>Nex</span>Trade</strong><small>Navigate Markets. Discover Opportunities.</small></span>
     </a>
     <div class="header-status" aria-live="polite">
       <span class="status-dot" id="connectionDot"></span>
@@ -30,7 +71,7 @@
     <nav class="header-actions" aria-label="Dashboard actions">
       <button class="button-link button-link--accent" id="installButton" type="button" hidden><i data-lucide="download" aria-hidden="true"></i>Install app</button>
       <button class="icon-button" id="refreshButton" type="button" aria-label="Rescan market" data-tooltip="Rescan market"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
-      <a class="button-link" id="directDashboardLink" target="_blank" rel="noopener noreferrer">Full dashboard<i data-lucide="arrow-up-right" aria-hidden="true"></i></a>
+      <button class="account-button" id="accountButton" type="button" aria-label="Account">?</button>
     </nav>
   </header>
 
@@ -58,6 +99,7 @@
           <div><dt>Swing buys</dt><dd id="swingBuyCount">-</dd></div>
           <div><dt>News checks</dt><dd id="intelCount">-</dd></div>
         </dl>
+        <div class="market-skills" id="marketSkills" hidden></div>
       </section>
 
       <section class="mode-toolbar" aria-label="Workspace mode">
@@ -84,10 +126,69 @@
   </main>
 
   <footer class="site-footer">
-    <span data-brand-name>Vinay Trade Desk</span><span class="footer-divider" aria-hidden="true"></span>
-    <span>Signals are research prompts, not trading advice.</span><span class="footer-divider" aria-hidden="true"></span>
-    <a id="footerDashboardLink" target="_blank" rel="noopener noreferrer">Paper trading and backtest</a>
+    <span data-brand-name>NexTrade</span><span class="footer-divider" aria-hidden="true"></span>
+    <span>Signals are research prompts, not trading advice.</span>
   </footer>
+
+  <dialog class="sheet-dialog sheet-dialog--small" id="accountDialog" aria-labelledby="accountName">
+    <form class="dialog-form" method="dialog">
+      <header class="dialog-head">
+        <div class="account-head">
+          <span class="account-avatar" id="accountAvatar" aria-hidden="true">?</span>
+          <div><h2 id="accountName">Account</h2><p class="account-email" id="accountEmail"></p></div>
+        </div>
+        <button class="icon-button" type="button" data-close-dialog aria-label="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+      </header>
+      <div class="account-status" id="accountVerified"></div>
+      <div class="account-feed" id="accountFeed"></div>
+      <p class="account-admin" id="accountAdmin" hidden><span class="chip chip--ok">Admin</span> Your account uses the broker feed set in the Google Sheet (PROVIDER). Every other account uses the free NSE + Yahoo feed.</p>
+      <label class="toggle-row">
+        <input type="checkbox" id="accountEmailAlerts">
+        <span><strong>Email alerts</strong><small id="accountEmailAlertsHint"></small></span>
+      </label>
+      <details class="plan-box" id="planBox">
+        <summary><span><strong>Trading plan</strong><small id="planSummary">Sizes every trade check</small></span><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+        <div class="form-grid plan-grid" id="planFields">
+          <label class="field field--wide">Trading capital (Rs)
+            <input name="capital" type="number" inputmode="numeric" min="1000" step="1000">
+          </label>
+          <label class="field">Risk per trade (%)
+            <input name="riskPct" type="number" inputmode="decimal" min="0.1" max="5" step="0.05">
+          </label>
+          <label class="field">Most in one stock (%)
+            <input name="maxAllocPct" type="number" inputmode="numeric" min="1" max="100" step="1">
+          </label>
+          <label class="field">Broker (for charges)
+            <select name="broker">
+              <option value="upstox">Upstox</option><option value="zerodha">Zerodha</option><option value="groww">Groww</option>
+              <option value="angelone">Angel One</option><option value="dhan">Dhan</option>
+            </select>
+          </label>
+          <label class="field">Intraday leverage
+            <select name="leverage">
+              <option value="1">None (1x)</option><option value="2">2x</option><option value="3">3x</option><option value="4">4x</option><option value="5">5x (MIS)</option>
+            </select>
+          </label>
+          <label class="field">Daily loss limit (%)
+            <input name="dailyLossPct" type="number" inputmode="decimal" min="0.5" max="20" step="0.5">
+          </label>
+          <label class="field">Weekly loss limit (%)
+            <input name="weeklyLossPct" type="number" inputmode="decimal" min="1" max="50" step="0.5">
+          </label>
+          <label class="field">Monthly loss limit (%)
+            <input name="monthlyLossPct" type="number" inputmode="decimal" min="1" max="100" step="0.5">
+          </label>
+        </div>
+        <p class="form-hint">Used to size each trade so a stop-out loses at most your risk per trade, charges included, and to pause new trades when a loss limit is hit.</p>
+        <p class="form-error" id="planError" role="alert" hidden></p>
+        <div class="plan-actions"><button class="button-primary button-primary--small" type="button" data-account="save-plan">Save plan</button></div>
+      </details>
+      <footer class="dialog-actions dialog-actions--split">
+        <button class="button-danger button-danger--quiet" type="button" data-account="delete">Delete account</button>
+        <button class="button-primary" type="button" data-account="signout"><i data-lucide="log-out" aria-hidden="true"></i>Sign out</button>
+      </footer>
+    </form>
+  </dialog>
 
   <dialog class="sheet-dialog" id="tradeDialog" aria-labelledby="tradeDialogTitle">
     <form class="dialog-form" id="tradeForm" novalidate>
@@ -125,11 +226,32 @@
           <input name="notes" maxlength="300" autocomplete="off">
         </label>
       </div>
+      <p class="trade-form-check" id="tradeFormCheck" aria-live="polite" hidden></p>
       <p class="form-hint" id="tradeFormHint">You'll get a phone alert when the price reaches your target or stop loss.</p>
       <p class="form-error" id="tradeFormError" role="alert" hidden></p>
       <footer class="dialog-actions">
         <button class="button-link" type="button" data-close-dialog>Cancel</button>
         <button class="button-primary" type="submit" id="tradeFormSubmit">Save trade</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="sheet-dialog" id="checkDialog" aria-labelledby="checkDialogTitle">
+    <form class="dialog-form" id="checkForm" novalidate>
+      <header class="dialog-head">
+        <div><p class="eyebrow" id="checkDialogEyebrow">Trade check</p><h2 id="checkDialogTitle">Check this trade</h2></div>
+        <button class="icon-button" type="button" data-close-dialog aria-label="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+      </header>
+      <div class="form-grid check-inputs">
+        <label class="field">Entry (Rs)<input name="entry" type="number" inputmode="decimal" step="0.05" min="0"></label>
+        <label class="field">Stop loss (Rs)<input name="stop" type="number" inputmode="decimal" step="0.05" min="0"></label>
+        <label class="field">Target (Rs)<input name="target" type="number" inputmode="decimal" step="0.05" min="0"></label>
+        <label class="field">Quantity<input name="qty" type="number" inputmode="numeric" step="1" min="1"></label>
+      </div>
+      <div id="checkBody" aria-live="polite"></div>
+      <footer class="dialog-actions dialog-actions--split">
+        <button class="button-link" type="button" data-check="copy"><i data-lucide="clipboard-copy" aria-hidden="true"></i>Copy order</button>
+        <button class="button-primary" type="button" data-check="placed"><i data-lucide="check" aria-hidden="true"></i>I placed it</button>
       </footer>
     </form>
   </dialog>
@@ -226,7 +348,10 @@
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
   <script src="site-config.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <script src="trade-check.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

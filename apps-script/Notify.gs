@@ -1,37 +1,41 @@
 /**
- * Notify.gs — gets trade alerts to your phone.
+ * Notify.gs — gets a user's alerts to their phone.
  *
- * Every alert goes to each channel that is set up (any combination):
+ * notifyUser_(profile, message) sends one alert to that user only, on every
+ * channel they have:
  *
- *   Push      Firebase Cloud Messaging to the installed web app. Needs the
- *             FCM_SERVICE_ACCOUNT Script Property (menu: Connect Firebase
- *             push) and at least one phone that tapped "Enable phone alerts".
- *   Telegram  A message from your own bot. Needs TELEGRAM_BOT_TOKEN and
- *             TELEGRAM_CHAT_ID (menu: Connect Telegram alerts).
- *   Email     Gmail to ALERT_EMAIL (or your account). On by default; turn
- *             off with TRADE_ALERT_EMAIL = FALSE in Settings.
+ *   Push      Firebase Cloud Messaging to each device the user turned
+ *             notifications on for (users/{uid}/devices). The sender key is
+ *             the FCM_SERVICE_ACCOUNT Script Property (also used for Firestore).
+ *   Email     to the user's own address, only once it is verified (so nobody
+ *             can make NexTrade email a stranger), and unless they turned
+ *             email alerts off. Sent through the admin's Gmail (MailApp quota).
+ *   Telegram  admin only: the bot in TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID.
  *
  * Secrets live only in Script Properties, never in the sheet or website.
  */
 
 /**
+ * @param {Object} profile users/{uid} data with uid (from Users.gs)
  * @param {{title: string, body: string, tag: string, kind?: string}} message
  * @return {{delivered: boolean, attempted: number, results: Object}}
  */
-function notifyPhone_(message) {
-  const channels = [
-    ['push', sendPushAlert_],
-    ['telegram', sendTelegramAlert_],
-    ['email', sendEmailAlert_]
-  ];
+function notifyUser_(profile, message) {
   const results = {};
   let attempted = 0;
   let delivered = 0;
+  if (!profile || !profile.uid) return { delivered: false, attempted: 0, results: results };
+
+  const channels = [
+    ['push', function () { return sendPushToUser_(profile, message); }],
+    ['email', function () { return sendEmailToUser_(profile, message); }]
+  ];
+  if (profile.isAdmin) channels.push(['telegram', function () { return sendTelegramAlert_(message); }]);
 
   channels.forEach(function (channel) {
     let result;
     try {
-      result = channel[1](message);
+      result = channel[1]();
     } catch (e) {
       result = { configured: true, ok: false, error: dashboardErrorText_(e) };
     }
@@ -46,22 +50,24 @@ function notifyPhone_(message) {
   return { delivered: delivered > 0, attempted: attempted, results: results };
 }
 
-function alertChannelStatus_() {
+function alertChannelStatus_(profile) {
   const props = PropertiesService.getScriptProperties();
   return {
     push: {
       configured: !!fcmServiceAccount_(),
-      devices: pushDevices_().map(function (d) {
+      devices: userDevices_(profile.uid).map(function (d) {
         return { label: d.label || 'Device', addedAt: d.addedAt || '',
                  tokenTail: String(d.token || '').slice(-12) };
       })
     },
-    telegram: {
-      configured: !!(props.getProperty('TELEGRAM_BOT_TOKEN') &&
-                     props.getProperty('TELEGRAM_CHAT_ID'))
-    },
+    // Telegram is the admin's own bot; other users do not see it.
+    telegram: profile.isAdmin ? {
+      configured: !!(props.getProperty('TELEGRAM_BOT_TOKEN') && props.getProperty('TELEGRAM_CHAT_ID'))
+    } : null,
     email: {
-      enabled: setting('TRADE_ALERT_EMAIL', true) !== false
+      enabled: profile.emailAlerts !== false,
+      verified: !!profile.emailVerified,
+      to: profile.email || ''
     }
   };
 }
@@ -70,7 +76,7 @@ function alertChannelStatus_() {
 // API actions
 // =====================================================================
 
-function api_registerPush_(body) {
+function api_registerPush_(ctx, body) {
   const token = String(body.token || '').trim();
   if (token.length < 20 || token.length > 4096 || /\s/.test(token)) {
     return { ok: false, error: 'The browser returned an invalid push token.' };
@@ -80,26 +86,30 @@ function api_registerPush_(body) {
       !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/\S*$/.test(link)) {
     return { ok: false, error: 'The app link must be an https:// address.' };
   }
-  const label = String(body.label || 'Device').trim().slice(0, 60);
-
-  withScriptLock_(function () {
-    const devices = pushDevices_().filter(function (d) { return d.token !== token; });
-    devices.push({ token: token, link: link, label: label, addedAt: istLabel_(new Date()) });
-    savePushDevices_(devices);
+  const devices = userDevices_(ctx.uid);
+  if (devices.length >= 10 && !devices.some(function (d) { return d.token === token; })) {
+    // Keep the 10 most recent devices.
+    devices.sort(function (a, b) { return String(a.addedAt).localeCompare(String(b.addedAt)); });
+    fsDelete_(devicePath_(ctx.uid, devices[0].token));
+  }
+  fsSet_(devicePath_(ctx.uid, token), {
+    token: token,
+    link: link,
+    label: String(body.label || 'Device').trim().slice(0, 60),
+    addedAt: istLabel_(new Date())
   });
-  logLine('INFO', 'Push device registered: ' + label);
-  return { ok: true, alerts: alertChannelStatus_() };
+  return { ok: true, alerts: alertChannelStatus_(ctx.profile) };
 }
 
-function api_unregisterPush_(body) {
+function api_unregisterPush_(ctx, body) {
   const token = String(body.token || '').trim();
-  withScriptLock_(function () { removePushTokens_([token]); });
-  return { ok: true, alerts: alertChannelStatus_() };
+  if (token) fsDelete_(devicePath_(ctx.uid, token));
+  return { ok: true, alerts: alertChannelStatus_(ctx.profile) };
 }
 
-function api_testAlert_() {
-  const delivery = notifyPhone_({
-    title: '✅ Test alert from Trade Desk',
+function api_testAlert_(ctx) {
+  const delivery = notifyUser_(ctx.profile, {
+    title: '✅ Test alert from ' + CONFIG.APP_NAME,
     body: 'Phone alerts are working. You will get an alert like this when ' +
       'one of your trades reaches its target or stop loss.',
     tag: 'test-' + Date.now(),
@@ -110,12 +120,43 @@ function api_testAlert_() {
     delivered: delivery.delivered,
     attempted: delivery.attempted,
     results: delivery.results,
-    alerts: alertChannelStatus_()
+    alerts: alertChannelStatus_(ctx.profile)
   };
 }
 
 // =====================================================================
-// Push (Firebase Cloud Messaging HTTP v1)
+// Devices
+// =====================================================================
+
+/** Firestore id for a push token: a SHA-256 prefix (tokens are long and contain ':'). */
+function deviceId_(token) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(token))
+    .map(function (b) { return ((b + 256) % 256).toString(16).padStart(2, '0'); })
+    .join('').slice(0, 40);
+}
+
+function devicePath_(uid, token) {
+  return 'users/' + uid + '/devices/' + deviceId_(token);
+}
+
+function userDevices_(uid) {
+  if (!uid) return [];
+  return fsList_('users/' + uid + '/devices').map(function (d) { return d.data; })
+    .filter(function (d) { return d && d.token; });
+}
+
+/** The old single-user device list (Script Property), read once for migration. */
+function pushDevices_() {
+  try {
+    const list = JSON.parse(PropertiesService.getScriptProperties().getProperty('PUSH_DEVICES') || '[]');
+    return Array.isArray(list) ? list.filter(function (d) { return d && d.token; }) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+// =====================================================================
+// Service account (Firestore + Cloud Messaging)
 // =====================================================================
 
 function fcmServiceAccount_() {
@@ -138,34 +179,31 @@ function saveFcmServiceAccount_(raw) {
   try {
     sa = JSON.parse(String(raw || '').trim());
   } catch (e) {
-    throw new Error('That is not valid JSON. Paste the whole contents of the ' +
-      'downloaded service-account .json file.');
+    throw new Error('That is not valid JSON. Paste the whole contents of the downloaded service-account .json file.');
   }
-  if (!sa || sa.type !== 'service_account' || !sa.client_email ||
-      !sa.private_key || !sa.project_id) {
-    throw new Error('That JSON is not a service-account key. In Firebase open ' +
-      'Project settings > Service accounts > Generate new private key.');
+  if (!sa || sa.type !== 'service_account' || !sa.client_email || !sa.private_key || !sa.project_id) {
+    throw new Error('That JSON is not a service-account key. In Firebase open Project settings > Service accounts > Generate new private key.');
   }
-  PropertiesService.getScriptProperties().setProperty('FCM_SERVICE_ACCOUNT',
-    JSON.stringify({
-      type: sa.type,
-      project_id: sa.project_id,
-      client_email: sa.client_email,
-      private_key: sa.private_key
-    }));
-  CacheService.getScriptCache().remove(fcmTokenCacheKey_(sa.client_email));
-  fcmAccessToken_(fcmServiceAccount_()); // proves the key can sign in
+  PropertiesService.getScriptProperties().setProperty('FCM_SERVICE_ACCOUNT', JSON.stringify({
+    type: sa.type, project_id: sa.project_id, client_email: sa.client_email, private_key: sa.private_key
+  }));
+  CacheService.getScriptCache().remove(backendTokenCacheKey_(sa.client_email));
+  backendAccessToken_(); // proves the key can sign in
   return sa.project_id;
 }
 
-function fcmTokenCacheKey_(email) {
-  return 'fcm_token_' + String(email || '').slice(0, 200);
+var BACKEND_SCOPES_ = 'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging';
+
+function backendTokenCacheKey_(email) {
+  return 'gsa_token_v2_' + String(email || '').slice(0, 200);
 }
 
-/** OAuth access token for FCM, minted from the service account (RS256 JWT). */
-function fcmAccessToken_(sa) {
+/** OAuth access token for Firestore + FCM, minted from the service account (RS256 JWT). */
+function backendAccessToken_() {
+  const sa = fcmServiceAccount_();
+  if (!sa) throw new Error('The backend service account is not set up (FCM_SERVICE_ACCOUNT Script Property).');
   const cache = CacheService.getScriptCache();
-  const cacheKey = fcmTokenCacheKey_(sa.client_email);
+  const cacheKey = backendTokenCacheKey_(sa.client_email);
   const hit = cache.get(cacheKey);
   if (hit) return hit;
 
@@ -176,7 +214,7 @@ function fcmAccessToken_(sa) {
   const unsigned = b64(JSON.stringify({ alg: 'RS256', typ: 'JWT' })) + '.' +
     b64(JSON.stringify({
       iss: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      scope: BACKEND_SCOPES_,
       aud: 'https://oauth2.googleapis.com/token',
       iat: now,
       exp: now + 3600
@@ -185,53 +223,30 @@ function fcmAccessToken_(sa) {
 
   const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
     method: 'post',
-    payload: {
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion: unsigned + '.' + signature
-    },
+    payload: { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: unsigned + '.' + signature },
     muteHttpExceptions: true
   });
   let json = {};
   try { json = JSON.parse(res.getContentText() || '{}'); } catch (e) { /* below */ }
   if (res.getResponseCode() !== 200 || !json.access_token) {
-    throw new Error('Firebase sign-in failed: ' +
-      (json.error_description || json.error || ('HTTP ' + res.getResponseCode())));
+    throw new Error('Backend sign-in failed: ' + (json.error_description || json.error || ('HTTP ' + res.getResponseCode())));
   }
   const ttl = Math.max(60, Math.min(3300, Number(json.expires_in || 3600) - 300));
   cache.put(cacheKey, json.access_token, ttl);
   return json.access_token;
 }
 
-function pushDevices_() {
-  try {
-    const list = JSON.parse(PropertiesService.getScriptProperties()
-      .getProperty('PUSH_DEVICES') || '[]');
-    return Array.isArray(list) ? list.filter(function (d) { return d && d.token; }) : [];
-  } catch (e) {
-    return [];
-  }
-}
+// =====================================================================
+// Push (Firebase Cloud Messaging HTTP v1)
+// =====================================================================
 
-function savePushDevices_(devices) {
-  // Keep the 10 most recent devices; Script Property values cap at 9 KB.
-  PropertiesService.getScriptProperties()
-    .setProperty('PUSH_DEVICES', JSON.stringify(devices.slice(-10)));
-}
-
-function removePushTokens_(tokens) {
-  const drop = {};
-  tokens.forEach(function (t) { drop[t] = true; });
-  savePushDevices_(pushDevices_().filter(function (d) { return !drop[d.token]; }));
-}
-
-function sendPushAlert_(message) {
+function sendPushToUser_(profile, message) {
   const sa = fcmServiceAccount_();
-  const devices = pushDevices_();
+  const devices = userDevices_(profile.uid);
   if (!sa || !devices.length) return { configured: false, ok: false, sent: 0 };
 
-  const accessToken = fcmAccessToken_(sa);
-  const url = 'https://fcm.googleapis.com/v1/projects/' +
-    encodeURIComponent(sa.project_id) + '/messages:send';
+  const accessToken = backendAccessToken_();
+  const url = 'https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(sa.project_id) + '/messages:send';
   const responses = UrlFetchApp.fetchAll(devices.map(function (device) {
     return {
       url: url,
@@ -244,29 +259,25 @@ function sendPushAlert_(message) {
   }));
 
   let sent = 0;
-  const stale = [];
+  let removed = 0;
   const errors = [];
   responses.forEach(function (res, i) {
     const code = res.getResponseCode();
     if (code === 200) { sent++; return; }
     const text = res.getContentText() || '';
-    // The phone uninstalled the app / revoked permission: forget it.
+    // The phone uninstalled the app or revoked permission: forget that device.
     if (code === 404 || /UNREGISTERED|not a valid FCM registration token/i.test(text)) {
-      stale.push(devices[i].token);
+      try { fsDelete_(devicePath_(profile.uid, devices[i].token)); removed++; } catch (e) { /* next time */ }
     } else {
       errors.push('HTTP ' + code + ' ' + text.slice(0, 200));
     }
   });
-
-  if (stale.length) {
-    withScriptLock_(function () { removePushTokens_(stale); });
-    logLine('INFO', 'Removed ' + stale.length + ' expired push device(s)');
-  }
+  if (removed) logLine('INFO', 'Removed ' + removed + ' expired push device(s)');
   return {
     configured: true,
     ok: sent > 0,
     sent: sent,
-    removed: stale.length,
+    removed: removed,
     error: sent ? '' : (errors[0] || 'No registered device accepted the push.')
   };
 }
@@ -311,7 +322,27 @@ function appBaseLink_(link) {
 }
 
 // =====================================================================
-// Telegram
+// Email (to the user's own verified address)
+// =====================================================================
+
+function sendEmailToUser_(profile, message) {
+  if (profile.emailAlerts === false || !profile.emailVerified || !profile.email) {
+    return { configured: false, ok: false };
+  }
+  if (MailApp.getRemainingDailyQuota() < 1) {
+    return { configured: true, ok: false, error: 'Daily email quota used up' };
+  }
+  MailApp.sendEmail({
+    to: profile.email,
+    subject: message.title,
+    body: message.body + '\n\nSent by ' + CONFIG.APP_NAME + ' (' + CONFIG.APP_SITE_URL + '). ' +
+      'Not investment advice. Turn email alerts off in the app: Account > Email alerts.'
+  });
+  return { configured: true, ok: true };
+}
+
+// =====================================================================
+// Telegram (admin only)
 // =====================================================================
 
 function sendTelegramAlert_(message) {
@@ -337,8 +368,7 @@ function telegramApi_(token, method, payload) {
   let json = {};
   try { json = JSON.parse(res.getContentText() || '{}'); } catch (e) { /* below */ }
   if (!json.ok) {
-    throw new Error('Telegram ' + method + ' failed: ' +
-      (json.description || ('HTTP ' + res.getResponseCode())));
+    throw new Error('Telegram ' + method + ' failed: ' + (json.description || ('HTTP ' + res.getResponseCode())));
   }
   return json.result;
 }
@@ -363,28 +393,7 @@ function connectTelegram_(token) {
   props.setProperty('TELEGRAM_CHAT_ID', chatId);
   telegramApi_(token, 'sendMessage', {
     chat_id: chatId,
-    text: '✅ Trade Desk alerts are connected. Target and stop-loss alerts ' +
-      'for your trades will arrive here.'
+    text: '✅ ' + CONFIG.APP_NAME + ' alerts are connected. Target and stop-loss alerts for your trades will arrive here.'
   });
   return { bot: me.username, chatId: chatId };
-}
-
-// =====================================================================
-// Email
-// =====================================================================
-
-function sendEmailAlert_(message) {
-  if (setting('TRADE_ALERT_EMAIL', true) === false) return { configured: false, ok: false };
-  const to = String(setting('ALERT_EMAIL', CONFIG.ALERTS.EMAIL) || '').trim() ||
-    Session.getEffectiveUser().getEmail();
-  if (!to) return { configured: false, ok: false };
-  if (MailApp.getRemainingDailyQuota() < 1) {
-    return { configured: true, ok: false, error: 'Daily email quota used up' };
-  }
-  MailApp.sendEmail({
-    to: to,
-    subject: message.title,
-    body: message.body + '\n\nSent by your Trading Assistant. Not investment advice.'
-  });
-  return { configured: true, ok: true };
 }

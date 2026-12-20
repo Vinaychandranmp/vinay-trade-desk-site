@@ -13,6 +13,10 @@
  * The file holds NSE's raw lists plus, per IPO, only the detail rows the app
  * uses (lot size, prospectus link, consolidated category subscription).
  * All odds are worked out in Apps Script (Ipo.gs), not here.
+ *
+ * It also carries NSE's trading-holiday list (`holidays`, the raw
+ * holiday-master answer) for the market calendar in Skills.gs. A failed
+ * holiday fetch leaves it out; the IPO data is still published.
  */
 'use strict';
 const fs = require('fs');
@@ -71,9 +75,17 @@ function trimDetail(d) {
     await sleep(300);
   }
 
+  let holidays = null;
+  try {
+    const h = await nse('holiday-master?type=trading', 2);
+    if (h && Array.isArray(h.CM) && h.CM.length) holidays = { CM: h.CM.map(r => ({ tradingDate: r.tradingDate, description: r.description })) };
+  } catch (e) {
+    console.warn('holiday list skipped: ' + e.message);
+  }
+
   const board = { source: 'NSE public IPO data via tools/fetch-ipo-board.js', fetchedAt: new Date().toISOString(),
-    current, upcoming, details };
+    current, upcoming, details, holidays };
   fs.writeFileSync(out, JSON.stringify(board));
   console.log('Wrote ' + out + ': ' + current.length + ' open, ' + upcoming.length + ' upcoming, ' +
-    Object.keys(details).length + ' details');
+    Object.keys(details).length + ' details, ' + (holidays ? holidays.CM.length + ' holidays' : 'no holiday list'));
 })().catch(e => { console.error('IPO relay failed: ' + e.message); process.exit(1); });

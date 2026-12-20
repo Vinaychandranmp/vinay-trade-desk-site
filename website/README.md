@@ -1,190 +1,155 @@
-# Vinay Trade Desk Website
+# NexTrade website
 
-This separate branded website displays the Apps Script scanner in a native
-workspace with Intraday, Swing, Results & news, **My trades** and **Stocks**
-views. It is an installable app (PWA): on a phone it can be added to the home
-screen, opens full-screen like a native app, works offline for the last-loaded
-screens, and can receive push alerts when one of your trades reaches its
-target or stop loss.
+*Navigate Markets. Discover Opportunities.*
 
-It does not contain broker, Gemini, or paid-data credentials and does not send
-orders; the scanner, your stock list and your trades all live in Apps Script
-and the Google Sheet.
+The NexTrade app: a sign-in screen, then the Apps Script scanner in a native
+workspace with Intraday, Swing, Results & news, IPOs, **My trades** and
+**Stocks** views. It is an installable app (PWA): on a phone it can be added
+to the home screen, opens full-screen like a native app, works offline for the
+last-loaded screens, and receives push alerts when a trade reaches its target
+or stop loss.
 
-## Change the name or dashboard URL
+Live at **https://nextrade-in.web.app**. The old address
+https://vinay-trade-desk.web.app forwards there.
 
-Open `site-config.js` and edit:
+The site contains no trading logic, no broker or paid-data credentials, and
+does not place orders. Each user's stocks, trades and IPO applications live in
+Cloud Firestore and are reached only through Apps Script.
+
+## Files
+
+```text
+index.html             Sign-in screen, app layout, dialogs (trade, IPO, account)
+styles.css             Look: NexTrade colours are the variables at the top and
+                       in the "NexTrade brand" section
+app.js                 All behaviour: sign-in, API calls, every screen
+trade-check.js         Trade check maths (charges, sizing, net R:R, PASS/BLOCK
+                       gate, loss limits, trailing stop), ported from the MIT
+                       india-trading-skills pack; loaded before app.js and
+                       tested by tests/trade-check.test.js
+site-config.js         Name, tagline, Apps Script URL, Firebase web config
+sw.js                  Service worker: offline cache + background push
+manifest.webmanifest   Installed-app name, colours, icons, shortcuts
+icons/                 App icons (from the NexTrade logo), logo-mark.png for
+                       the header, signin-hero.jpg for the sign-in screen
+```
+
+## Change the name, tagline or backend URL
+
+Edit `site-config.js`:
 
 ```javascript
-brandName: 'Vinay Trade Desk',
-shortName: 'VTD',
-appUrl: 'YOUR_APPS_SCRIPT_EXEC_URL'
+brandName: 'NexTrade',
+shortName: 'NexTrade',
+tagline: 'Navigate Markets. Discover Opportunities.',
+appUrl: 'https://script.google.com/macros/s/…/exec'
 ```
 
-The installed app's name and colours come from `manifest.webmanifest`; edit
-`name` / `short_name` there too if you rename the site.
+The name also appears in `index.html` (title, header wordmark, sign-in
+screen) and in `manifest.webmanifest` (`name`, `short_name`) — change them
+together.
 
-## Keep the full project in one Git repository
+## Publish (Firebase Hosting)
+
+`firebase.json` defines two Hosting targets in project `vinay-trade-desk`:
+
+| Target | Site | What it serves |
+|---|---|---|
+| `app` | `nextrade-in` | This folder |
+| `legacy` | `vinay-trade-desk` | A permanent redirect to https://nextrade-in.web.app |
+
+From the repository root (after `npx firebase-tools@13 login` once per
+computer):
 
 ```text
-apps-script/       Google Apps Script source (.gs, .html, appsscript.json)
-website/           Public branded website (the PWA)
-functions/         Cloudflare Pages API bridge for the scanner (Cloudflare only)
-firebase.json      Firebase Hosting configuration
-Trading.md         Project history and change record
-README.md          Project documentation
+npx firebase-tools@13 deploy --only hosting:app       publish the app
+npx firebase-tools@13 deploy --only hosting:legacy    publish the redirect
 ```
 
-Both hosts publish only `website/`. The Apps Script source remains in Git for
-backup and version history, but it is not served publicly.
+Every file is served with `Cache-Control: no-cache`, so phones pick up a new
+version on the next open. Bump `CACHE_VERSION` in `sw.js` when you want
+installed copies to drop their offline cache at once.
 
-## Publish free with Firebase Hosting
+## Sign-in (Firebase Authentication)
 
-**Already set up:** project `vinay-trade-desk`, live at
-https://vinay-trade-desk.web.app. To publish a change, run this from the
-repository root (after `npx firebase-tools@13 login` once per computer):
+Users sign in with **Continue with Google** or an **email and password**
+(with *Create an account*, email verification and *Forgot password?*). The
+Firebase SDK (compat build 10.14.1 from gstatic) is loaded in `index.html`;
+`initAuth` in `app.js` decides which screen to show.
 
-```text
-npx firebase-tools@13 deploy --only hosting
-```
+One-time setup in the Firebase console (project vinay-trade-desk):
 
-To set up hosting for a different copy from scratch (Firebase Hosting's free
-Spark plan is enough; you need Node.js installed once):
+1. **Authentication → Get started.**
+2. **Sign-in method:** enable **Email/Password** and **Google** (pick a
+   support email for Google).
+3. **Settings → Authorized domains:** add `nextrade-in.web.app` (and
+   `localhost` for local testing).
 
-1. Create a project at https://console.firebase.google.com (Analytics is not
-   needed). Note its **project ID**, for example `vinay-trade-desk`.
-2. In a terminal at the repository root:
-
-   ```text
-   npm install -g firebase-tools
-   firebase login
-   firebase use --add          (pick your project, alias: default)
-   firebase deploy --only hosting
-   ```
-
-3. Firebase prints the address, for example
-   `https://vinay-trade-desk.web.app`. Open it on your phone.
-
-`firebase.json` already points Hosting at `website/` and serves every file with
-`Cache-Control: no-cache`, so phones pick up a new version on the next open.
-`firebase use --add` writes `.firebaserc`; commit it so the project ID is
-remembered.
-
-To redeploy after a change, run `firebase deploy --only hosting` again. For
-automatic deploys on every push to GitHub, run `firebase init hosting:github`
-once; it creates the GitHub Action and its secret for you.
-
-There is no `/api/dashboard` bridge on Firebase (that would need paid Cloud
-Functions). The site detects this on the first load and talks to the Apps
-Script web app directly for the rest of the session, so nothing needs to be
-configured.
-
-## Publish free with Cloudflare Pages (alternative)
-
-1. Create a free Cloudflare account and open **Workers & Pages**.
-2. Select **Create application** then **Pages**, and connect the Git
-   repository (**Git integration**, not Direct Upload, because Pages Functions
-   are used for the API bridge).
-3. Use:
-
-   ```text
-   Framework preset: None
-   Build command:    exit 0
-   Build output:     website
-   Root directory:   (blank = repository root)
-   ```
-
-4. Click **Deploy**. Cloudflare provides an address similar to
-   `vinay-trade-desk.pages.dev`.
-
-The `functions/` folder must be at the repository root for Cloudflare to create
-`/api/dashboard`. Official guide:
-https://developers.cloudflare.com/pages/framework-guides/deploy-anything/
-
-## Install it on your phone
-
-The site must be opened over **https** (both Firebase and Cloudflare do this).
-
-- **Android (Chrome / Edge):** open the site and tap **Install app** in the
-  header, or the browser menu → **Install app** / **Add to Home screen**.
-- **iPhone / iPad (Safari):** tap **Share → Add to Home Screen**. Open the app
-  from the Home Screen icon from then on; on iOS, push alerts only work in the
-  installed app (iOS 16.4 or later).
-- **Windows / Mac (Chrome / Edge):** click **Install app** in the header or
-  the install icon in the address bar.
-
-The app shell (page, styles, scripts, icons) is cached by `sw.js`, so the app
-opens without a connection. Market data, stocks and trades always come live
-from Apps Script. When you change the site, bump `CACHE_VERSION` in `sw.js` if
-you want installed copies to clear their old cache immediately.
-
-## Connect a device to My trades and Stocks
-
-These two tabs change your Google Sheet, so each phone or browser must be
-connected once with the **app access key**:
-
-1. In the Google Sheet: **📈 Trading Assistant → 📱 Phone app & alerts →
-   🔑 Show app access key**.
-2. In the app, open **My trades** or **Stocks**, paste the key and tap
-   **Connect**.
-
-The key is stored only in that browser. **Disconnect this device** (in My
-trades) removes it. **Reset app access key** in the sheet menu signs every
-device out.
-
-## Turn on push alerts (Firebase Cloud Messaging)
-
-**Already set up** for `vinay-trade-desk`: the web config is in
-`site-config.js` and Apps Script holds the sender key (Script Property
-`FCM_SERVICE_ACCOUNT`, service account
-`trade-desk-push@vinay-trade-desk.iam.gserviceaccount.com`). Only step 5
-below is needed, once per phone. The steps are for a new Firebase project.
-
-Push is optional; Telegram and email alerts work without it. It uses the
-same free Firebase project as Hosting.
-
-1. **Web app config.** Firebase console → **Project settings → General → Your
-   apps → Add app → Web (</>)**. Copy the values from the `firebaseConfig`
-   snippet into `firebase` in `site-config.js`. These are public identifiers,
-   not secrets.
-2. **VAPID key (optional).** Leave `pushVapidKey` blank to use Firebase's
-   built-in key. To use your own: **Project settings → Cloud Messaging → Web
-   Push certificates → Generate key pair**, and paste it into `pushVapidKey`.
-3. **Server key for Apps Script.** **Project settings → Service accounts →
-   Generate new private key.** Open the downloaded `.json` file, copy all of
-   it, and in the Google Sheet run **📱 Phone app & alerts → Connect Firebase
-   push** and paste it. It is stored only in Apps Script Script Properties
-   (`FCM_SERVICE_ACCOUNT`). Never put this file in the website or in Git.
-4. Redeploy the website (`firebase deploy --only hosting`).
-5. On your phone, open the installed app → **My trades → Enable phone
-   alerts** → allow notifications, then tap **Send test alert**.
-
-Repeat step 5 on every phone or browser that should get alerts. A device that
-uninstalls the app or blocks notifications is removed automatically the next
-time an alert is sent.
+The Google sign-in opens a pop-up; where pop-ups are blocked (some installed
+apps), it falls back to a full-page redirect.
 
 ## How the website talks to Apps Script
 
-- **Scanner data (public, read-only):** the same-origin `/api/dashboard`
-  bridge on Cloudflare, otherwise the Apps Script `?page=api` JSON endpoint,
-  then a JSONP fallback.
-- **Stocks, trades and alert setup (private):** `POST` requests to the Apps
-  Script web app (`doPost` in `AppApi.gs`), each carrying the app access key.
-  After changing any `.gs` file, deploy a **new version** of the Apps Script
-  web app or these calls keep hitting the old code.
+Every call is a `POST` to the Apps Script web app (`doPost` → `AppApi.gs`)
+with `{ action, idToken, … }`. `idToken` is the user's Firebase ID token;
+Apps Script verifies it with Google (`userFromIdToken_` in `Users.gs`) and
+acts only on that user's data. If a token is rejected the app refreshes it
+once, and otherwise signs the user out.
 
-## About a true custom domain
+The one public call is the IPO board (`GET ?page=ipos`), which holds no user
+data.
 
-Hosting this website can be free. A domain you own, such as
-`vinaytradedesk.com`, must normally be registered with a domain registrar and
-is not included with free hosting. After buying one, add it in Firebase
-Hosting (**Hosting → Add custom domain**) or under the Cloudflare Pages
-project's **Custom domains** section and follow the DNS instructions.
+After changing any `.gs` file, deploy a **new version** of the Apps Script web
+app (see the root README), or these calls keep hitting the old code.
+
+## Install it on your phone
+
+The site must be opened over **https**.
+
+- **Android (Chrome / Edge):** tap **Install app** in the header, or the
+  browser menu → **Install app** / **Add to Home screen**.
+- **iPhone / iPad (Safari):** tap **Share → Add to Home Screen**, and open the
+  app from the Home Screen icon from then on; on iOS, push alerts only work in
+  the installed app (iOS 16.4 or later).
+- **Windows / Mac (Chrome / Edge):** click **Install app** in the header or
+  the install icon in the address bar.
+
+## Push alerts (Firebase Cloud Messaging)
+
+Already set up for `vinay-trade-desk`: the web config is in `site-config.js`
+and Apps Script holds the service-account key (Script Property
+`FCM_SERVICE_ACCOUNT`). Each user turns alerts on per device: **My trades →
+Turn on notifications → Allow**, then **Send test alert**.
+
+Each device token is stored under that user's account; **Sign out** removes
+the device, so a shared phone never shows the previous user's alerts. A device
+that uninstalls the app or blocks notifications is removed automatically the
+next time an alert is sent.
+
+To use a new Firebase project instead: add a Web app in **Project settings →
+General → Your apps** and copy its config into `firebase` in
+`site-config.js`; create a service-account key (**Project settings → Service
+accounts → Generate new private key**), give that account the roles *Firebase
+Cloud Messaging Admin* and *Cloud Datastore User*, and paste the key JSON into
+the sheet menu **📱 NexTrade app & alerts → Connect Firebase push**. Never put
+that file in the website or in Git.
+
+## The `functions/` folder
+
+It holds the old Cloudflare Pages bridge for the public scanner feed. NexTrade
+does not use it: the dashboard is per user now and needs a sign-in.
+
+## Custom domain
+
+A domain you own (for example `nextrade.in`) must be bought from a domain
+registrar. Then add it in Firebase **Hosting → nextrade-in → Add custom
+domain**, follow the DNS steps, and add it to **Authentication → Settings →
+Authorized domains**.
 
 ## Privacy
 
-The site itself contains only the public Apps Script URL and the public
-Firebase web config. Do not add a broker API key, Gemini key, Reuters/LSEG
-token, Firebase service-account file, Telegram bot token, password, PIN, or
-TOTP to these static website files. Secrets belong only in Apps Script Script
-Properties or in your private financial-data proxy.
+The site contains only the public Apps Script URL and the public Firebase web
+config. `firestore.rules` denies all browser access to the database, so the
+web config cannot be used to read anyone's data. Do not add a broker API key,
+Gemini key, service-account file, Telegram bot token, password, PIN or TOTP to
+these static files. Secrets belong only in Apps Script Script Properties.

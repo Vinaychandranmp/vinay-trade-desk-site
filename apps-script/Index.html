@@ -332,6 +332,7 @@
 
 <script>
 var DASHBOARD_API_URL = <?!= JSON.stringify(dashboardApiUrl) ?>;
+var ADMIN_KEY = <?!= JSON.stringify(adminKey) ?>;
 var STATE = { data: null, filter: 'ACTIONABLE', swingFilter: 'ACTIONABLE',
               loading: false, refreshTimer: null, refreshSeconds: 0,
               busyRetryTimer: null, requestId: 0 };
@@ -406,7 +407,7 @@ function loadViaJsonp_(force, reason, requestId, allowGoogleFallback) {
       onFail(reason + ' Timed out after 90 seconds.');
     }
   }, 90000);
-  script.src = DASHBOARD_API_URL + '?page=api&callback=' +
+  script.src = DASHBOARD_API_URL + '?page=api&admin=' + encodeURIComponent(ADMIN_KEY) + '&callback=' +
     encodeURIComponent(callbackName) + (force ? '&refresh=1' : '');
   document.head.appendChild(script);
 }

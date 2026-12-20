@@ -426,3 +426,140 @@ the 6-minute limit), so IPO data is relayed by GitHub Actions
 (`tools/fetch-ipo-board.js`, `.github/workflows/ipo-data.yml`) to the
 `ipo-data` branch and read from `CONFIG.IPO_DATA_URL`.
 `tools/build-ipo-model.js` rebuilds the odds model.
+
+## NexTrade: Accounts for Everyone
+
+**User:** Make it an independent app anyone can use with their own stocks:
+a login for each person (any email, or Continue with Google), stop using the
+owner's Excel sheet as the app's storage, and rename it NexTrade with the new
+logo.
+
+Decisions: other users get the free NSE + Yahoo feed while the owner keeps
+the Upstox feed; the owner's sheet data moves into the owner's account; the
+app gets a new address, https://nextrade-in.web.app (the old address
+forwards to it).
+
+- **Sign-in:** Firebase Authentication (Google pop-up with redirect fallback;
+  email + password with verification and password reset). Every API call
+  carries the Firebase ID token; `Users.gs` verifies it with Identity Toolkit
+  and caches the answer for 10 minutes. The access-key model is gone from the
+  app; the key now only opens the owner's Apps Script dashboard.
+- **Storage:** Cloud Firestore (asia-south1), reached only by Apps Script over
+  REST with the existing service account (new role *Cloud Datastore User*).
+  New `Firestore.gs`; per-user `users/{uid}/stocks|trades|ipos|devices`.
+  `firestore.rules` denies all browser access; `firestore.indexes.json` adds
+  collection-group indexes for the monitors.
+- **Admin:** the signed-in user whose verified email is the script owner's.
+  Their first sign-in copies the Stocks, MyTrades and MyIPOs sheets and push
+  devices into their account. Only the admin sets the scan limit and gets
+  Telegram.
+- **Shared scan cache:** `UserDashboard.gs` caches each stock's scan per feed
+  (2.5 min live, 6 h when closed) so users with the same stocks share fetches
+  and the Apps Script quota lasts.
+- **Monitors:** `checkAllTrades_` and `checkIpoReminders_` read every user's
+  open trades / applications with collection-group queries and alert each
+  owner on their own channels (push, verified email, Telegram for the admin).
+  Trade updates use Firestore update-time preconditions so a user's edit is
+  never overwritten by the monitor.
+- **Website:** sign-in screen, account dialog (verification, email alerts,
+  sign out, delete account), NexTrade branding and icons from the logo,
+  navy/blue/green theme, service worker cache `nxt-shell-v1`.
+- **Hosting:** two targets in `firebase.json` — `app` (site `nextrade-in`)
+  and `legacy` (site `vinay-trade-desk`, 301 redirect).
+- **Deployment:** Apps Script version 38 on a new deployment
+  (`AKfycbxHsBE9…`), used by the NexTrade site. Version 37 stays on the old
+  deployment for the old site until sign-in is switched on.
+- **Tests:** `tests/apps-script.test.js` rewritten around an in-memory
+  Firestore and fake Identity Toolkit: auth, migration, per-user isolation,
+  feeds, shared cache, monitor, push, IPOs, account deletion.
+
+Pending (owner, Firebase console): Authentication → Get started; enable
+Email/Password and Google; add `nextrade-in.web.app` to the authorized
+domains.
+
+### Fix: owner not recognised, expired Upstox token
+
+The owner's first sign-in created a normal account (free feed, 61 default
+stocks, no sheet data): `Session.getEffectiveUser()` is blank for web-app
+requests. `ownerEmail_` now falls back to the Google Sheet's owner and to an
+`OWNER_EMAIL` Script Property recorded by the 1-minute trigger. An existing
+account that turns out to be the owner's is upgraded on its next request: the
+sheet's stocks replace the automatic defaults (stocks added in the app are
+kept), and sheet trades, IPO applications and devices are copied in.
+Sign-in check cache key bumped to `idt_v2_`.
+
+An expired Upstox token used to keep showing "Upstox" while every request
+failed with HTTP 401. Now, when Upstox refuses every request,
+`UPSTOX_TOKEN_REJECTED` stores a fingerprint of that token, the scan falls
+back to NSE + Yahoo at once, and the app's Market data box says the token was
+rejected. Saving a new token switches Upstox back on. The scanner shows a
+green "Upstox · live" or amber "NSE + Yahoo · delayed" badge, and Account
+shows the feed in use. Apps Script versions 39–40.
+
+### Fix: saved Upstox token ignored
+
+PROVIDER in the Settings sheet defaults to NSE_PUBLIC, and the "saved token
+means Upstox" rule only covered the older YAHOO default, so the owner's
+Upstox token was never used. A saved `UPSTOX_ACCESS_TOKEN` now overrides
+NSE_PUBLIC and YAHOO (OFFICIAL still forces the free feed). The owner's
+scan cache is keyed by the feed in use (`sym_v1_cfg_<FEED>_<SYMBOL>`), and
+a cached dashboard from another feed is rebuilt, so a feed change shows at
+once. HTTP 401 or 403 from every Upstox request counts as a refused token.
+Recommended token: Upstox Analytics Token (one year, read-only).
+Apps Script version 41.
+
+## Trade checks from india-trading-skills
+
+**User:** Use the india-trading-skills (Claude plugin, v1.3.0, MIT,
+© 2026 Shubham Kumar) in the trading app to get the most accurate answers.
+
+The skills' fixed rules were ported into the app as code, with no AI calls
+and no per-use cost. Each port is checked against the skills' own Python
+scripts.
+
+- **`website/trade-check.js` (new):**
+  - exact NSE cash-equity charges per broker (trading-costs);
+  - size from each user's plan, charges included (position-sizing);
+  - R:R after costs (risk-reward-ratio);
+  - the PASS / PASS-WITH-WARNINGS / BLOCK gate, loss limits and streak pauses (trading-discipline);
+  - the trailing-stop ladder (trailing-stops).
+- **`apps-script/Skills.gs` (new):**
+  - NIFTY market regime from Yahoo daily bars (market-regime);
+  - NSE holidays, holiday-shifted NIFTY expiry, long-weekend gap risk and results season (event-calendar);
+  - per-user trading plan validation;
+  - the server-side trailing stop.
+- **Backend wiring:**
+  - the dashboard carries `regime` and `calendar`;
+  - profiles carry `plan`, and `updateProfile` saves it;
+  - trades keep `initialStop`, `atr`, `bestPrice` and `trailStage`, and the monitor sends a "Trail your stop" alert at 1R and 2R;
+  - a trailed stop may pass the entry;
+  - `marketStatus` knows NSE holidays;
+  - IPO working days skip them.
+- **Website:**
+  - market chips (regime, distribution days, expiry, holiday, gap risk);
+  - card quantity from the user's plan and "After costs 1:x";
+  - a **Check trade** dialog with an order ticket (NexTrade never places orders);
+  - the Account → Trading plan form;
+  - a live cost/risk line in the trade form;
+  - a "Move stop" hint;
+  - net P&L after charges on closed trades;
+  - a "Next trade risk" stat;
+  - service worker cache `nxt-shell-v2`.
+- **Tests:**
+  - `tests/make-skills-golden.py` writes `tests/fixtures/skills-golden.json` from the skill scripts;
+  - `tests/trade-check.test.js` replays it;
+  - `tests/apps-script.test.js` covers regime, trail, calendar, plan API, trail alerts and trailed-stop edits;
+  - an IPO test date that failed on Sundays was fixed.
+- **Fix found in the live test:** Apps Script asking nseindia.com for the
+  holiday list stalled the first dashboard past 5 minutes. NSE stalls
+  Google's servers, and Apps Script has no fetch timeout.
+  - The list now travels in the IPO relay file (`holidays`, added by `tools/fetch-ipo-board.js`).
+  - Apps Script reads it from GitHub at most every 12 hours.
+  - The attempt is marked before fetching, so a slow source is tried at most once an hour.
+  - Until the relay runs with the new script, the built-in 2026 list plus fixed dates are used.
+  - After the fix, the first dashboard took 11 s.
+- **Deployment:** Apps Script versions 42–43 on the NexTrade deployment;
+  hosting `nextrade-in` redeployed.
+
+These checks control risk and costs. They do not raise the signals'
+hit rate; only a backtest can show whether a signal has an edge.

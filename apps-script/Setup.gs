@@ -23,15 +23,15 @@ function onOpen() {
     .addItem('⏰  Install auto triggers', 'installTriggers')
     .addItem('🛑  Remove auto triggers', 'removeTriggers')
     .addSeparator()
-    .addSubMenu(SpreadsheetApp.getUi().createMenu('📱  Phone app & alerts')
-      .addItem('🔑  Show app access key', 'menuShowAccessKey')
-      .addItem('Reset app access key', 'menuResetAccessKey')
+    .addSubMenu(SpreadsheetApp.getUi().createMenu('📱  NexTrade app & alerts')
+      .addItem('🔑  Admin dashboard link', 'menuShowAccessKey')
+      .addItem('Reset admin link', 'menuResetAccessKey')
       .addSeparator()
       .addItem('Connect Firebase push', 'menuConnectFirebasePush')
-      .addItem('Connect Telegram alerts', 'menuConnectTelegram')
-      .addItem('Send test phone alert', 'menuSendTestPhoneAlert')
-      .addItem('Check my trades now', 'menuCheckMyTrades'))
-    .addItem('🌐  Show web app URL', 'menuShowUrl')
+      .addItem('Connect Telegram alerts (you only)', 'menuConnectTelegram')
+      .addItem('Send me a test alert', 'menuSendTestPhoneAlert')
+      .addItem('Check all users\' trades now', 'menuCheckMyTrades'))
+    .addItem('🌐  Show app address', 'menuShowUrl')
     .addToUi();
 }
 
@@ -65,8 +65,8 @@ function setupTradingAssistant() {
 
   createSheet_(ss, CONFIG.SHEETS.LOG, ['Timestamp', 'Level', 'Message'], []);
 
-  createSheet_(ss, CONFIG.SHEETS.MY_TRADES, MT_HEADER_, []);
-  createSheet_(ss, CONFIG.SHEETS.MY_IPOS, MI_HEADER_, []);
+  // Users' stocks, trades and IPO applications live in Firestore (NexTrade
+  // accounts), not in this sheet. The sheet holds engine settings and logs.
   getOrCreateAppAccessKey_();
 
   // Delete the default "Sheet1" if it is still empty.
@@ -78,11 +78,10 @@ function setupTradingAssistant() {
   ss.setActiveSheet(ss.getSheetByName(CONFIG.SHEETS.STOCKS));
 
   const msg = 'Setup complete.\n\n' +
-    'Sheets created: Stocks, Signals, PaperTrades, Backtest, ' +
-    'Settings, Log, MyTrades.\n' +
+    'Sheets created: Stocks, Signals, PaperTrades, Backtest, Settings, Log.\n' +
     DEFAULT_UNIVERSE_.length + ' NSE stocks seeded.\n\n' +
     'Next: menu > Test data connection.\n' +
-    'Phone app: menu > Phone app & alerts > Show app access key.';
+    'The app for everyone: ' + CONFIG.APP_SITE_URL;
   Logger.log(msg);
   return msg;
 }
@@ -292,7 +291,7 @@ var DEFAULT_UNIVERSE_ = [
 
 var DEFAULT_SETTINGS_ = [
   ['PROVIDER', 'NSE_PUBLIC',
-   'NSE_PUBLIC quote + Yahoo candles fallback | YAHOO | UPSTOX | DHAN | KITE'],
+   'NSE_PUBLIC quote + Yahoo candles fallback | YAHOO | UPSTOX | DHAN | KITE | OFFICIAL. A saved UPSTOX_ACCESS_TOKEN turns NSE_PUBLIC/YAHOO into UPSTOX; OFFICIAL keeps the free feed'],
   ['DASHBOARD_CACHE_SECONDS', 45,
    'Cache duration for dashboard scans; use 45 seconds with a live broker feed'],
   ['DASHBOARD_CLOSED_CACHE_SECONDS', 21600,
@@ -541,36 +540,24 @@ function menuRefreshIntelligence() {
 // ---------------------------------------------------------------------
 
 function menuShowAccessKey() {
-  const key = getOrCreateAppAccessKey_();
-  const link = appConnectLink_(key);
-  SpreadsheetApp.getUi().alert('App access key\n\n' + key + '\n\n' +
-    (link ? 'Quickest: open this link on your phone (e.g. send it to yourself):\n' +
-            link + '\n\n' : '') +
-    'Or, in the website or installed app, open My trades or Stocks and paste ' +
-    'the key once on each device.\n\n' +
-    'Keep it private: anyone with this key can change your stock list ' +
-    'and trades. Use "Reset app access key" if it leaks.');
+  SpreadsheetApp.getUi().alert('Admin dashboard link\n\n' + adminDashboardLink_() + '\n\n' +
+    'This opens the old Apps Script dashboard (paper trading, backtest) for you only. ' +
+    'Keep it private. NexTrade users sign in at ' + CONFIG.APP_SITE_URL);
 }
 
-/**
- * Same key as the menu item, for when the menu is not showing yet: pick
- * showAppAccessKey in the Apps Script editor's function list, click Run,
- * and read the key in the Execution log.
- */
+/** Same link as the menu item, from the Apps Script editor: Run, then read the Execution log. */
 function showAppAccessKey() {
-  const key = getOrCreateAppAccessKey_();
-  Logger.log('App access key: ' + key);
-  Logger.log('Phone connect link: ' + appConnectLink_(key));
-  return key;
+  const link = adminDashboardLink_();
+  Logger.log('Admin dashboard link: ' + link);
+  return link;
 }
 
 function menuResetAccessKey() {
   const ui = SpreadsheetApp.getUi();
-  const answer = ui.alert('Reset app access key?',
-    'Every connected phone and browser will be signed out and must paste ' +
-    'the new key.', ui.ButtonSet.OK_CANCEL);
+  const answer = ui.alert('Reset admin link?', 'The old admin link stops working.', ui.ButtonSet.OK_CANCEL);
   if (answer !== ui.Button.OK) return;
-  ui.alert('New app access key\n\n' + resetAppAccessKey_());
+  resetAppAccessKey_();
+  ui.alert('New admin dashboard link\n\n' + adminDashboardLink_());
 }
 
 function menuConnectFirebasePush() {
@@ -622,28 +609,33 @@ function menuConnectTelegram() {
 }
 
 function menuSendTestPhoneAlert() {
-  const r = api_testAlert_();
+  const ui = SpreadsheetApp.getUi();
+  const profile = adminProfile_();
+  if (!profile) {
+    ui.alert('Sign in to ' + CONFIG.APP_SITE_URL + ' with this Google account first.');
+    return;
+  }
+  const r = notifyUser_(profile, {
+    title: '✅ Test alert from ' + CONFIG.APP_NAME,
+    body: 'Phone alerts are working.',
+    tag: 'test-' + Date.now(),
+    kind: 'TEST'
+  });
   const lines = ['push', 'telegram', 'email'].map(function (name) {
     const c = r.results[name] || {};
     if (!c.configured) return name + ': not set up';
-    return name + ': ' + (c.ok ? 'sent' + (c.sent ? ' to ' + c.sent + ' device(s)' : '')
-                               : 'FAILED - ' + c.error);
+    return name + ': ' + (c.ok ? 'sent' + (c.sent ? ' to ' + c.sent + ' device(s)' : '') : 'FAILED - ' + c.error);
   });
-  SpreadsheetApp.getUi().alert('Test phone alert\n\n' + lines.join('\n') +
-    (r.attempted ? '' : '\n\nNo alert channel is set up yet.'));
+  ui.alert('Test alert\n\n' + lines.join('\n') + (r.attempted ? '' : '\n\nNo alert channel is set up yet.'));
 }
 
 function menuCheckMyTrades() {
-  const r = checkMyTrades_({ manual: true });
-  SpreadsheetApp.getUi().alert(r.ok
-    ? ('My trades checked.\nOpen trades: ' + r.open +
-       '\nPriced: ' + (r.priced || 0) + '\nAlerts sent: ' + (r.alerts || 0))
-    : ('Check failed: ' + r.error));
+  const r = checkAllTrades_();
+  SpreadsheetApp.getUi().alert('All NexTrade users\' open trades checked.\nOpen trades: ' + r.open +
+    '\nPriced: ' + (r.priced || 0) + '\nAlerts sent: ' + (r.alerts || 0));
 }
 
 function menuShowUrl() {
-  const url = ScriptApp.getService().getUrl();
-  SpreadsheetApp.getUi().alert(url
-    ? ('Your dashboard:\n\n' + url)
-    : 'Not deployed yet. Use Deploy > New deployment > Web app.');
+  SpreadsheetApp.getUi().alert(CONFIG.APP_NAME + ' (for everyone):\n' + CONFIG.APP_SITE_URL +
+    '\n\nBackend web app:\n' + (ScriptApp.getService().getUrl() || 'not deployed yet'));
 }

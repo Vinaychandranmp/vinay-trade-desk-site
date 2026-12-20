@@ -133,7 +133,6 @@ tools/
   ipo-history.csv         The per-IPO data behind IpoModel.gs
 .github/workflows/
   ipo-data.yml            Runs the IPO relay every 15 min on weekdays (GitHub Actions)
-functions/              Retired Cloudflare Pages bridge (its Apps Script deployment is archived)
 firebase.json           Firebase Hosting (two sites) + Firestore rules/indexes
 .firebaserc             Firebase project vinay-trade-desk; hosting targets app, legacy
 firestore.rules         Denies all browser access (only Apps Script uses Firestore)

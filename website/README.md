@@ -134,12 +134,6 @@ Cloud Messaging Admin* and *Cloud Datastore User*, and paste the key JSON into
 the sheet menu **📱 NexTrade app & alerts → Connect Firebase push**. Never put
 that file in the website or in Git.
 
-## The `functions/` folder
-
-It holds the old Cloudflare Pages bridge for the public scanner feed. NexTrade
-does not use it: the dashboard is per user now and needs a sign-in, and the
-Apps Script deployment it calls was archived on 20 Dec 2026.
-
 ## Custom domain
 
 A domain you own (for example `nextrade.in`) must be bought from a domain

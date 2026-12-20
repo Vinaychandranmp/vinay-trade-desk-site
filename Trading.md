@@ -575,3 +575,9 @@ script has several deployments, so they now use the new
 matches `appUrl` in `website/site-config.js`. Apps Script version 44. The
 retired Cloudflare bridge in `functions/` pointed at the archived
 deployment.
+
+### Cloudflare bridge removed
+
+Deleted the retired `functions/` folder (the Cloudflare Pages bridge,
+`functions/api/dashboard.js`). It called the archived deployment, and
+NexTrade's per-user dashboard needs a sign-in, so it could not work.
